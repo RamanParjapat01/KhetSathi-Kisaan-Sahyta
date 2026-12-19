@@ -1,0 +1,16 @@
+.git/
+.gitignore
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+tests/
+coverage/
+.env
+.env.*
+!.env.example
+*service-account*.json
+*credentials*.json
+*.zip
+*.tar.gz
+*.log

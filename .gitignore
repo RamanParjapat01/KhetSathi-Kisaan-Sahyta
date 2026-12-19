@@ -1,0 +1,23 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Environment & secrets (NEVER commit .env files)
+.env
+.env.*
+!.env.example
+
+# GCP / credential artifacts (defense in depth)
+*service-account*.json
+*credentials*.json
+.gcloud/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

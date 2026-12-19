@@ -1,0 +1,26 @@
+# Dependencies & build outputs
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+
+# Test suites, infra scripts & docs (keep out of production image)
+tests
+tests/
+infra
+infra/
+.git
+.gitignore
+README.md
+DECISIONS.md
+*.zip
+*.tar.gz
+
+# Environment & secrets (NEVER bake into container image)
+.env
+.env.*
+!.env.example
+*service-account*.json
+*credentials*.json
+*.log

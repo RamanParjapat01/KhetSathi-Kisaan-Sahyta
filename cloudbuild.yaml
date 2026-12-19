@@ -1,0 +1,86 @@
+# ==============================================================================
+# KhetSaathi — Phase 6 Automated CI/CD Pipeline (Google Cloud Build -> Cloud Run)
+# Project: geminisprint26del-4612 | Region: asia-south1 (Mumbai)
+#
+# Manual trigger from Cloud Shell:
+#   gcloud builds submit --config=cloudbuild.yaml --project="geminisprint26del-4612" .
+# Git push trigger:
+#   Automatically tags with $COMMIT_SHA (falls back to $_IMAGE_TAG="v1" on manual runs).
+#   Zero secrets in YAML — GOOGLE_API_KEY is mounted at runtime from Secret Manager.
+# ==============================================================================
+substitutions:
+  _REGION: asia-south1
+  _AR_REPO: khetsaathi-repo
+  _SERVICE_NAME: khetsaathi
+  _RUNTIME_SA: khetsaathi-runner
+  _SECRET_NAME: khetsaathi-gemini-key
+  _IMAGE_TAG: v1
+
+steps:
+  # Step 1: Build multi-stage Docker image & push to Artifact Registry (asia-south1)
+  - id: build-and-push-image
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        TAG="${COMMIT_SHA:-${_IMAGE_TAG}}"
+        IMAGE_URI="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE_NAME}:${TAG}"
+        echo "Building and pushing ${IMAGE_URI}..."
+        docker build -t "${IMAGE_URI}" .
+        docker push "${IMAGE_URI}"
+
+  # Step 2: Deploy image to Cloud Run with least-privilege runtime SA & Secret Manager mount
+  - id: deploy-cloud-run
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    waitFor:
+      - build-and-push-image
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        TAG="${COMMIT_SHA:-${_IMAGE_TAG}}"
+        IMAGE_URI="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE_NAME}:${TAG}"
+        RUNTIME_SA_EMAIL="${_RUNTIME_SA}@${PROJECT_ID}.iam.gserviceaccount.com"
+        echo "Deploying ${_SERVICE_NAME} (${IMAGE_URI}) to Cloud Run (${_REGION})..."
+        if ! gcloud run deploy "${_SERVICE_NAME}" \
+          --image="${IMAGE_URI}" \
+          --region="${_REGION}" \
+          --service-account="${RUNTIME_SA_EMAIL}" \
+          --set-secrets="GOOGLE_API_KEY=${_SECRET_NAME}:latest" \
+          --set-env-vars="NODE_ENV=production,GEMINI_MODEL=gemini-4-hydrogen" \
+          --port=8080 \
+          --cpu=1 \
+          --memory=512Mi \
+          --concurrency=20 \
+          --timeout=60s \
+          --min-instances=0 \
+          --max-instances=2 \
+          --cpu-boost \
+          --no-invoker-iam-check \
+          --project="${PROJECT_ID}" \
+          --quiet; then
+          echo "Retrying deploy with --allow-unauthenticated fallback..."
+          gcloud run deploy "${_SERVICE_NAME}" \
+            --image="${IMAGE_URI}" \
+            --region="${_REGION}" \
+            --service-account="${RUNTIME_SA_EMAIL}" \
+            --set-secrets="GOOGLE_API_KEY=${_SECRET_NAME}:latest" \
+            --set-env-vars="NODE_ENV=production,GEMINI_MODEL=gemini-4-hydrogen" \
+            --port=8080 \
+            --cpu=1 \
+            --memory=512Mi \
+            --concurrency=20 \
+            --timeout=60s \
+            --min-instances=0 \
+            --max-instances=2 \
+            --cpu-boost \
+            --allow-unauthenticated \
+            --project="${PROJECT_ID}" \
+            --quiet
+        fi
+
+options:
+  logging: CLOUD_LOGGING_ONLY

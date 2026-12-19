@@ -1,0 +1,41 @@
+{
+  "displayName": "KhetSaathi Cloud Run 5xx Error Spike",
+  "documentation": {
+    "content": "Fires when Cloud Run service `khetsaathi` (`asia-south1`) returns more than 3 HTTP 5xx responses within a 5-minute window. Triage with `infra/ops-queries.md` (Section 3 & 4) to inspect `stage`, `reason`, `finishReason`, and `httpStatus`.",
+    "mimeType": "text/markdown"
+  },
+  "userLabels": {
+    "app": "khetsaathi",
+    "env": "prod",
+    "created-with-google-skill": "cloud-monitoring-alert-configuration"
+  },
+  "combiner": "OR",
+  "enabled": true,
+  "conditions": [
+    {
+      "displayName": "Cloud Run khetsaathi 5xx responses > 3 in 5m",
+      "conditionThreshold": {
+        "filter": "resource.type = \"cloud_run_revision\" AND resource.labels.service_name = \"khetsaathi\" AND metric.type = \"run.googleapis.com/request_count\" AND metric.labels.response_code_class = \"5xx\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "300s",
+            "perSeriesAligner": "ALIGN_DELTA",
+            "crossSeriesReducer": "REDUCE_SUM",
+            "groupByFields": [
+              "resource.label.service_name"
+            ]
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 3,
+        "duration": "0s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ],
+  "alertStrategy": {
+    "autoClose": "1800s"
+  }
+}
