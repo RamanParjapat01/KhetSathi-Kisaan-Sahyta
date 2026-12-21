@@ -6,7 +6,12 @@ import type { Server } from 'node:http';
 
 process.env.NODE_ENV = 'test';
 
-import { app, detectAllowedImageMime } from '../server/index.js';
+import {
+  app,
+  detectAllowedFileMime,
+  detectAllowedImageMime,
+  isPdfEncrypted,
+} from '../server/index.js';
 import {
   compareTwoNames,
   evaluateRecordAndEligibility,
@@ -17,6 +22,7 @@ import {
   GeminiPipelineError,
   extractJsonObjectString,
   parseAndNormalizeExtraction,
+  runWithModelResilience,
   sanitizeDiagnosticMessage,
 } from '../server/gemini.js';
 
@@ -237,7 +243,7 @@ describe('KhetSaathi Core Rules Engine, Parser & Security Guardrails', () => {
     assert.ok(!redacted.includes('eyJhbGci'));
     assert.ok(redacted.includes('[REDACTED]'));
 
-    // Magic bytes: JPEG, PNG, WebP accepted; HTML/script spoof rejected
+    // Magic bytes: JPEG, PNG, WebP, and PDF (%PDF-) accepted; HTML/script spoof rejected
     assert.equal(
       detectAllowedImageMime(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])),
       'image/jpeg',
@@ -246,6 +252,18 @@ describe('KhetSaathi Core Rules Engine, Parser & Security Guardrails', () => {
       detectAllowedImageMime(Buffer.from('<script>alert(1)</script>')),
       null,
     );
+    const pdfHeader = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n', 'ascii');
+    assert.equal(detectAllowedFileMime(pdfHeader), 'application/pdf');
+    assert.equal(detectAllowedImageMime(pdfHeader), null);
+    assert.equal(detectAllowedFileMime(Buffer.from('<html>spoofed.pdf</html>', 'ascii')), null);
+
+    // Encrypted PDF trailer detection
+    assert.equal(isPdfEncrypted(pdfHeader), false);
+    const encryptedPdf = Buffer.from(
+      '%PDF-1.7\ntrailer\n<< /Size 5 /Root 1 0 R /Encrypt 4 0 R >>\n%%EOF\n',
+      'ascii',
+    );
+    assert.equal(isPdfEncrypted(encryptedPdf), true);
   });
 
   it('verifies client bundle has zero leaked API keys', () => {
@@ -362,5 +380,345 @@ describe('KhetSaathi Express HTTP API Endpoints (Happy Path, Edge Cases & Bad In
     });
     assert.equal(res.status, 400);
     assert.equal((await res.json()).errorCode, 'INVALID_ASK_PAYLOAD');
+  });
+
+  it('POST /api/analyze rejects spoofed .pdf files (HTTP 400) without logging PII filenames', async () => {
+    const capturedChunks: string[] = [];
+    const originalWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+      const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+      if (text.trimStart().startsWith('{"severity":')) {
+        capturedChunks.push(text);
+        return true;
+      }
+      return (originalWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+    }) as typeof process.stdout.write;
+
+    try {
+      const fd = new FormData();
+      fd.append(
+        'photo',
+        new Blob(['<html>not a real pdf</html>'], { type: 'application/pdf' }),
+        'Ramesh_Kumar_Jamabandi.pdf',
+      );
+      const res = await fetch(`${baseUrl}/api/analyze`, {
+        method: 'POST',
+        body: fd,
+      });
+      assert.equal(res.status, 400);
+      const body = await res.json();
+      assert.equal(body.errorCode, 'INVALID_PDF');
+
+      // Also test encrypted PDF path and confirm filename never leaks in structured logs
+      const encPdf = Buffer.from(
+        '%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R /Encrypt 2 0 R >>\n%%EOF\n',
+        'ascii',
+      );
+      const fdEnc = new FormData();
+      fdEnc.append(
+        'photo',
+        new Blob([encPdf], { type: 'application/pdf' }),
+        'Suresh_Patel_Khatauni_Secret.pdf',
+      );
+      const resEnc = await fetch(`${baseUrl}/api/analyze`, {
+        method: 'POST',
+        body: fdEnc,
+      });
+      assert.equal(resEnc.status, 422);
+      const bodyEnc = await resEnc.json();
+      assert.equal(bodyEnc.errorCode, 'PDF_ENCRYPTED_OR_CORRUPT');
+    } finally {
+      process.stdout.write = originalWrite;
+    }
+
+    const logs = capturedChunks.join('');
+    assert.ok(!logs.includes('Ramesh_Kumar_Jamabandi'), 'PDF filename leaked in logs!');
+    assert.ok(!logs.includes('Suresh_Patel_Khatauni_Secret'), 'Encrypted PDF filename leaked in logs!');
+    assert.ok(logs.includes('"inputType":"pdf"'), 'Expected safe inputType:"pdf" metadata in logs');
+    assert.ok(logs.includes('"fileSizeBytes":'), 'Expected safe fileSizeBytes metadata in logs');
+  });
+
+  it('POST /api/analyze rejects oversized (>8 MB) PDF uploads with HTTP 413', async () => {
+    const oversized = Buffer.alloc(8 * 1024 * 1024 + 1024, 0x20);
+    oversized.write('%PDF-1.4\n', 0, 'ascii');
+    const fd = new FormData();
+    fd.append(
+      'photo',
+      new Blob([oversized], { type: 'application/pdf' }),
+      'oversized_land_record.pdf',
+    );
+    const res = await fetch(`${baseUrl}/api/analyze`, {
+      method: 'POST',
+      body: fd,
+    });
+    assert.equal(res.status, 413);
+    const body = await res.json();
+    assert.equal(body.errorCode, 'LIMIT_FILE_SIZE');
+    assert.ok(body.message.en.includes('8 MB'));
+  });
+});
+
+describe('Gemini Transient Error Resilience (Retry, Optional Fallback & MODEL_BUSY)', () => {
+  const noSleep = async () => {};
+
+  it('retries once after an initial 503 UNAVAILABLE and succeeds on primary model', async () => {
+    const modelsCalled: string[] = [];
+    const sleeps: number[] = [];
+    const res = await runWithModelResilience({
+      primaryModel: 'gemini-4-hydrogen',
+      fallbackModel: null,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+      meta: { operation: 'analyze', inputType: 'image', fileSizeBytes: 1234 },
+      callFn: async (model) => {
+        modelsCalled.push(model);
+        if (modelsCalled.length === 1) {
+          throw new Error(
+            '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}',
+          );
+        }
+        return '{"confidence":"high"}';
+      },
+    });
+
+    assert.equal(res.result, '{"confidence":"high"}');
+    assert.equal(res.attempts, 2);
+    assert.equal(res.fallbackUsed, false);
+    assert.equal(res.modelUsed, 'gemini-4-hydrogen');
+    assert.deepEqual(modelsCalled, ['gemini-4-hydrogen', 'gemini-4-hydrogen']);
+    assert.equal(sleeps.length, 1);
+    assert.ok(sleeps[0] >= 700 && sleeps[0] < 950);
+  });
+
+  it('falls back to GEMINI_FALLBACK_MODEL after primary model exhausts retries with 503', async () => {
+    const modelsCalled: string[] = [];
+    const res = await runWithModelResilience({
+      primaryModel: 'gemini-4-hydrogen',
+      fallbackModel: 'configured-fallback-model',
+      sleepFn: noSleep,
+      meta: { operation: 'analyze', inputType: 'pdf', fileSizeBytes: 2048 },
+      callFn: async (model) => {
+        modelsCalled.push(model);
+        if (model === 'gemini-4-hydrogen') {
+          const err = new Error('UNAVAILABLE: high demand spike') as Error & { status?: number };
+          err.status = 503;
+          throw err;
+        }
+        return '{"ok":true}';
+      },
+    });
+
+    assert.equal(res.result, '{"ok":true}');
+    assert.equal(res.fallbackUsed, true);
+    assert.equal(res.modelUsed, 'configured-fallback-model');
+    assert.equal(res.attempts, 4); // 1 initial + 2 retries on primary + 1 fallback
+    assert.deepEqual(modelsCalled, [
+      'gemini-4-hydrogen',
+      'gemini-4-hydrogen',
+      'gemini-4-hydrogen',
+      'configured-fallback-model',
+    ]);
+  });
+
+  it('maps repeated 503/429 with no fallback to clean MODEL_BUSY (503) without leaking raw JSON or keys', async () => {
+    const modelsCalled: string[] = [];
+    await assert.rejects(
+      () =>
+        runWithModelResilience({
+          primaryModel: 'gemini-4-hydrogen',
+          fallbackModel: null,
+          sleepFn: noSleep,
+          meta: { operation: 'ask' },
+          callFn: async (model) => {
+            modelsCalled.push(model);
+            throw new Error(
+              '{"error":{"code":429,"message":"RESOURCE_EXHAUSTED key=AIzaSyFakeSecret9999999","status":"RESOURCE_EXHAUSTED"}}',
+            );
+          },
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof GeminiPipelineError);
+        assert.equal(err.errorCode, 'MODEL_BUSY');
+        assert.equal(err.httpStatus, 503);
+        assert.ok(!err.sanitizedMessage.includes('AIzaSyFakeSecret'));
+        assert.ok(!err.sanitizedMessage.includes('{"error"'));
+        return true;
+      },
+    );
+    assert.equal(modelsCalled.length, 3); // 1 initial + 2 retries on primary
+  });
+
+  it('does NOT retry non-transient 400 or 401 auth errors blindly', async () => {
+    let calls = 0;
+    await assert.rejects(
+      () =>
+        runWithModelResilience({
+          primaryModel: 'gemini-4-hydrogen',
+          fallbackModel: 'configured-fallback-model',
+          sleepFn: noSleep,
+          meta: { operation: 'analyze', inputType: 'image', fileSizeBytes: 512 },
+          callFn: async () => {
+            calls++;
+            const err = new Error('API key not valid. Please pass a valid API key.') as Error & {
+              status?: number;
+            };
+            err.status = 401;
+            throw err;
+          },
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof GeminiPipelineError);
+        assert.equal(err.errorCode, 'AUTH_ERROR');
+        return true;
+      },
+    );
+    assert.equal(calls, 1);
+
+    let badReqCalls = 0;
+    await assert.rejects(
+      () =>
+        runWithModelResilience({
+          primaryModel: 'gemini-4-hydrogen',
+          fallbackModel: 'configured-fallback-model',
+          sleepFn: noSleep,
+          meta: { operation: 'analyze', inputType: 'pdf', fileSizeBytes: 512 },
+          callFn: async () => {
+            badReqCalls++;
+            const err = new Error('The document has no pages.') as Error & { status?: number };
+            err.status = 400;
+            throw err;
+          },
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof GeminiPipelineError);
+        assert.equal(err.errorCode, 'PDF_ENCRYPTED_OR_CORRUPT');
+        return true;
+      },
+    );
+    assert.equal(badReqCalls, 1);
+  });
+
+  it('reads GEMINI_FALLBACK_MODEL dynamically at runtime and omits thinkingConfig on fallback', async () => {
+    const prevFallback = process.env.GEMINI_FALLBACK_MODEL;
+    const prevPrimary = process.env.GEMINI_MODEL;
+    process.env.GEMINI_MODEL = 'gemini-4-hydrogen';
+    process.env.GEMINI_FALLBACK_MODEL = 'runtime-env-fallback';
+
+    const seen: Array<{ model: string; isFallback: boolean; omitThinkingConfig: boolean }> = [];
+    try {
+      const res = await runWithModelResilience({
+        sleepFn: noSleep,
+        meta: { operation: 'analyze', inputType: 'pdf', fileSizeBytes: 900 },
+        callFn: async (model, _timeout, options) => {
+          seen.push({ model, ...options });
+          if (!options.isFallback) {
+            const err = new Error('UNAVAILABLE') as Error & { status?: number };
+            err.status = 503;
+            throw err;
+          }
+          return '{"ok":true}';
+        },
+      });
+
+      assert.equal(res.fallbackUsed, true);
+      assert.equal(res.modelUsed, 'runtime-env-fallback');
+      assert.equal(seen[0].isFallback, false);
+      assert.equal(seen[0].omitThinkingConfig, false);
+      assert.equal(seen[3].model, 'runtime-env-fallback');
+      assert.equal(seen[3].isFallback, true);
+      assert.equal(seen[3].omitThinkingConfig, true);
+    } finally {
+      if (prevFallback === undefined) delete process.env.GEMINI_FALLBACK_MODEL;
+      else process.env.GEMINI_FALLBACK_MODEL = prevFallback;
+      if (prevPrimary === undefined) delete process.env.GEMINI_MODEL;
+      else process.env.GEMINI_MODEL = prevPrimary;
+    }
+  });
+
+  it('retries once without thinkingConfig if a model returns 400 mentioning thinkingConfig/thinkingLevel', async () => {
+    const omitFlags: boolean[] = [];
+    const res = await runWithModelResilience({
+      primaryModel: 'custom-model-no-thinking',
+      fallbackModel: null,
+      sleepFn: noSleep,
+      meta: { operation: 'ask' },
+      callFn: async (_model, _timeout, options) => {
+        omitFlags.push(options.omitThinkingConfig);
+        if (!options.omitThinkingConfig) {
+          const err = new Error('Invalid argument: thinkingLevel is not supported for this model') as Error & {
+            status?: number;
+          };
+          err.status = 400;
+          throw err;
+        }
+        return '{"en":"ok","hi":"ठीक","hinglish":"theek"}';
+      },
+    });
+
+    assert.equal(res.result, '{"en":"ok","hi":"ठीक","hinglish":"theek"}');
+    assert.deepEqual(omitFlags, [false, true]);
+  });
+
+  it('fails over immediately to fallback when primary stalls with AbortError (code 20 -> 504, not 20)', async () => {
+    const calls: string[] = [];
+    const res = await runWithModelResilience({
+      primaryModel: 'gemini-4-hydrogen',
+      fallbackModel: 'gemini-3.5-flash-lite',
+      sleepFn: noSleep,
+      meta: { operation: 'analyze', inputType: 'pdf', fileSizeBytes: 800 },
+      callFn: async (model, attemptTimeoutMs, options) => {
+        calls.push(model);
+        if (!options.isFallback) {
+          assert.ok(attemptTimeoutMs <= 16_000, 'Primary attempt must reserve headroom for fallback');
+          const abortErr = new Error('This operation was aborted') as Error & { code?: number };
+          abortErr.name = 'AbortError';
+          abortErr.code = 20; // DOMException.ABORT_ERR must NOT be logged as httpStatus: 20
+          throw abortErr;
+        }
+        return '{"ok":true}';
+      },
+    });
+
+    assert.equal(res.fallbackUsed, true);
+    assert.equal(res.modelUsed, 'gemini-3.5-flash-lite');
+    assert.deepEqual(calls, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+  });
+
+  it('retries fallback model on transient 503 spike after primary times out', async () => {
+    const calls: string[] = [];
+    let fbCalls = 0;
+    const sleeps: number[] = [];
+    const res = await runWithModelResilience({
+      primaryModel: 'gemini-4-hydrogen',
+      fallbackModel: 'gemini-3.5-flash-lite',
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+      meta: { operation: 'analyze', inputType: 'image', fileSizeBytes: 55914 },
+      callFn: async (model, _timeout, options) => {
+        calls.push(model);
+        if (!options.isFallback) {
+          const abortErr = new Error('This operation was aborted') as Error & { code?: number };
+          abortErr.name = 'AbortError';
+          abortErr.code = 20;
+          throw abortErr;
+        }
+        fbCalls++;
+        if (fbCalls === 1) {
+          const err = new Error('UNAVAILABLE: high demand spike') as Error & { status?: number };
+          err.status = 503;
+          throw err;
+        }
+        return '{"ok":true}';
+      },
+    });
+
+    assert.equal(res.fallbackUsed, true);
+    assert.equal(res.modelUsed, 'gemini-3.5-flash-lite');
+    assert.equal(res.attempts, 3);
+    assert.deepEqual(calls, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
+    assert.equal(sleeps.length, 1);
+    assert.ok(sleeps[0] >= 700 && sleeps[0] < 950);
   });
 });

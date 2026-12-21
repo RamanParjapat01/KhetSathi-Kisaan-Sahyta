@@ -1,5 +1,7 @@
 export type SupportedLang = 'en' | 'hi' | 'hinglish';
 
+export type InputFileType = 'image' | 'pdf';
+
 export interface TrilingualText {
   en: string;
   hi: string;
@@ -123,6 +125,7 @@ export interface AnalysisResponse {
   requestId: string;
   analyzedAtIso: string;
   source: 'upload' | 'sample';
+  inputType?: InputFileType;
   sampleId?: string;
   extraction: LandRecordExtraction;
   applicantEcho: {

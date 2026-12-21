@@ -37,3 +37,11 @@
 ## ADR-009: Phase 6 Day-2 Operations (`CLOUD_LOGGING_ONLY` CI/CD, 5xx Metric Alert & `--dry-run` Teardown)
 - **Choice:** Configure `cloudbuild.yaml` with `options.logging: CLOUD_LOGGING_ONLY` and `${COMMIT_SHA:-${_IMAGE_TAG}}` tagging, monitor 5xx errors via `infra/alert-5xx.json` (`run.googleapis.com/request_count`) + LQL runbook (`infra/ops-queries.md`), and default `infra/teardown.sh` to `--dry-run` unless `--confirm` is passed.
 - **Why:** Avoids extra Cloud Storage log-bucket permissions in Cloud Build, keeps observability within Cloud Logging/Monitoring free tiers ($0/month), and prevents accidental deletion of the live demo URL before sprint judging finishes.
+
+## ADR-010: Inline `application/pdf` via `inlineData` (No Files API, No Server Rasterization)
+- **Choice:** Accept official downloaded land record PDFs (`%PDF-` magic-byte verified, `/Encrypt` password-protected check, max 8 MB) via `multer@2.5.0` `memoryStorage()`, pass bytes directly to `gemini-4-hydrogen` via `inlineData: { mimeType: 'application/pdf' }`, and zero buffers (`buffer.fill(0)`) in `finally` — never using the Gemini Files API or OS binaries like `poppler`/`pdf2pic`.
+- **Why:** Preserves strict RAM-only zero persistence (PDFs are never written to disk or persisted on external Google file storage), prevents native dependency bloat so the `node:24-alpine` container stays fast and slim, handles both scanned and digital multi-page RoR PDFs natively, and keeps original PDF filenames out of Cloud Logging.
+
+## ADR-011: Bounded Transient Retry (`503`/`429`) + Optional `GEMINI_FALLBACK_MODEL` -> `MODEL_BUSY`
+- **Choice:** Wrap both extraction (`analyze`) and Q&A (`ask`) Gemini calls in `runWithModelResilience()`: retry transient `503`/`UNAVAILABLE` and `429`/`RESOURCE_EXHAUSTED` errors up to 2 times on `gemini-4-hydrogen` with exponential backoff + jitter (`~700ms`, `~1500ms`) under a strict 54s total wall-time budget (headroom inside Cloud Run's 60s limit), optionally try `process.env.GEMINI_FALLBACK_MODEL` once if explicitly configured, never retry non-transient `400`/`401`/`403` errors, and surface clean HTTP `503` `MODEL_BUSY` UX while preserving the selected photo/PDF in memory for 1-tap retry.
+- **Why:** Absorbs temporary high-demand spikes gracefully without hardcoding unverified model IDs or leaking raw upstream JSON/keys.

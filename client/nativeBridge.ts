@@ -73,9 +73,58 @@ export function subscribeNativeBridgeMessages(
   };
 }
 
-// Downscale large mobile camera photos (>1.6 MB) in browser memory to speed up village 4G upload while preserving OCR clarity
+export function isPdfFile(file: File): boolean {
+  const type = (file.type || '').toLowerCase();
+  const name = (file.name || '').toLowerCase();
+  return type === 'application/pdf' || type === 'application/x-pdf' || name.endsWith('.pdf');
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+// Verify %PDF- header (0x25 0x50 0x44 0x46 0x2D) client-side for instant UX feedback
+export async function hasPdfMagicHeader(file: File): Promise<boolean> {
+  if (file.size < 5) return false;
+  try {
+    const header = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+    return (
+      header[0] === 0x25 &&
+      header[1] === 0x50 &&
+      header[2] === 0x44 &&
+      header[3] === 0x46 &&
+      header[4] === 0x2d
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Request image or PDF pick from React Native WebView APK wrapper (returns false on web)
+export function pickFileViaNativeBridge(
+  mode: 'image' | 'pdf',
+  source: 'gallery' | 'camera' | 'files',
+): boolean {
+  if (mode === 'pdf') {
+    return postToNativeBridge({
+      type: 'PICK_PDF',
+      source: 'files',
+      accept: 'application/pdf',
+    });
+  }
+  return postToNativeBridge({
+    type: 'PICK_IMAGE',
+    source,
+    accept: 'image/jpeg,image/png,image/webp',
+  });
+}
+
+// Downscale large mobile camera photos (>1.6 MB) in browser memory to speed up village 4G upload while preserving OCR clarity.
+// PDFs are always returned untouched so digital text layers and multi-page structure remain intact.
 export async function optimizePhotoInMemory(file: File): Promise<File> {
-  if (file.size <= 1_600_000) return file;
+  if (isPdfFile(file) || file.size <= 1_600_000) return file;
 
   return new Promise((resolve) => {
     const img = new Image();

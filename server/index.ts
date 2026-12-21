@@ -14,6 +14,7 @@ import type {
   ApplicantDetails,
   CropSeason,
   FarmerCategory,
+  InputFileType,
   LandRecordExtraction,
   SupportedLang,
   TrilingualText,
@@ -26,7 +27,7 @@ import {
   type DiagnosticStage,
   GeminiPipelineError,
   answerGroundedFarmerQuestion,
-  extractLandRecordFromImage,
+  extractLandRecordFromFile,
   sanitizeDiagnosticMessage,
   sanitizeUntrustedText,
 } from './gemini.js';
@@ -112,9 +113,17 @@ function mapErrorToHttpResponse(err: unknown): {
     RATE_LIMIT: {
       status: 429,
       text: {
-        en: 'Gemini API rate/quota limit reached right now. Please wait 30–60 seconds and try again.',
-        hi: 'अभी Gemini API की प्रति-मिनट सीमा पूरी हो गई है। कृपया 30–60 सेकंड रुककर दोबारा प्रयास करें।',
-        hinglish: 'Abhi Gemini API ka rate/quota limit pahunch gaya hai. 30–60 second ruk kar dobara try karein.',
+        en: 'Too many requests in a short time. Please wait 30–60 seconds and try again.',
+        hi: 'कम समय में बहुत अधिक अनुरोध आए हैं। कृपया 30–60 सेकंड रुककर दोबारा प्रयास करें।',
+        hinglish: 'Thode time mein bahut saare requests aa gaye. 30–60 second ruk kar dobara try karein.',
+      },
+    },
+    MODEL_BUSY: {
+      status: 503,
+      text: {
+        en: 'Our AI reader is temporarily busy due to high demand. Your selected photo/PDF is still ready — please tap Retry in a few seconds.',
+        hi: 'उच्च ट्रैफ़िक के कारण हमारी AI सेवा अस्थायी रूप से व्यस्त है। आपकी चुनी गई फोटो/PDF सुरक्षित रूप से तैयार है — कृपया कुछ सेकंड बाद दोबारा प्रयास करें।',
+        hinglish: 'AI service abhi high demand ki wajah se temporary busy hai. Aapka photo/PDF abhi bhi selected hai — kuch second baad Retry dabayein.',
       },
     },
     AUTH_ERROR: {
@@ -136,9 +145,17 @@ function mapErrorToHttpResponse(err: unknown): {
     UNREADABLE_IMAGE: {
       status: 422,
       text: {
-        en: 'No land record fields (owner, khata, plot, or area) could be read from this image. Please upload a clearer photo of the RoR page in bright light.',
-        hi: 'इस छवि से भूमि रिकॉर्ड का कोई विवरण (मालिक, खाता, खसरा या रकबा) नहीं पढ़ा जा सका। कृपया अच्छी रोशनी में भूमि रिकॉर्ड की साफ फोटो अपलोड करें।',
-        hinglish: 'Is photo mein koi land record details (malik, khata, plot ya area) nahi padhi ja saki. Achhi roshni mein land record page ki saaf photo upload karein.',
+        en: 'No land record fields (owner, khata, plot, or area) could be read from this photo or PDF. Please upload a clearer RoR photo or official downloaded PDF.',
+        hi: 'इस फोटो या PDF से भूमि रिकॉर्ड का कोई विवरण (मालिक, खाता, खसरा या रकबा) नहीं पढ़ा जा सका। कृपया साफ फोटो या सही आधिकारिक PDF अपलोड करें।',
+        hinglish: 'Is photo ya PDF mein koi land record details (malik, khata, plot ya area) nahi padhi ja saki. Saaf photo ya official RoR PDF upload karein.',
+      },
+    },
+    PDF_ENCRYPTED_OR_CORRUPT: {
+      status: 422,
+      text: {
+        en: 'This PDF appears to be password-protected, encrypted, or corrupted. Please unlock the PDF first, or upload a clear photo/screenshot of its pages instead.',
+        hi: 'यह PDF पासवर्ड-सुरक्षित, एन्क्रिप्टेड या खराब लगती है। कृपया पहले PDF अनलॉक करें, या इसके पन्नों की साफ फोटो/स्क्रीनशॉट अपलोड करें।',
+        hinglish: 'Yeh PDF password-protected, encrypted ya corrupt lag rahi hai. Pehle PDF unlock karein, ya uske pages ka saaf photo/screenshot upload karein.',
       },
     },
     UPSTREAM_MODEL_ERROR: {
@@ -165,14 +182,78 @@ function mapErrorToHttpResponse(err: unknown): {
   };
 }
 
-// Strictly in-memory upload (max 8 MB, single image) — zero disk writes
+const ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+  'application/x-pdf',
+  'application/octet-stream',
+]);
+
+const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf']);
+
+function isClaimedPdf(file: Express.Multer.File): boolean {
+  const mime = (file.mimetype || '').toLowerCase();
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  return mime === 'application/pdf' || mime === 'application/x-pdf' || ext === '.pdf';
+}
+
+class UnsupportedUploadError extends Error {
+  readonly errorCode: 'INVALID_PDF' | 'UNSUPPORTED_IMAGE';
+  constructor(errorCode: 'INVALID_PDF' | 'UNSUPPORTED_IMAGE') {
+    super(errorCode);
+    this.name = 'UnsupportedUploadError';
+    this.errorCode = errorCode;
+  }
+}
+
+// Strictly in-memory upload (max 8 MB, single image or PDF) — zero disk writes
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: 8 * 1024 * 1024,
     files: 1,
   },
+  fileFilter: (_req, file, cb) => {
+    const mime = (file.mimetype || '').toLowerCase();
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const mimeAllowed = ALLOWED_MIME_TYPES.has(mime);
+    const extAllowed = !ext || ALLOWED_EXTENSIONS.has(ext);
+    if (mime === 'application/octet-stream') {
+      if (ALLOWED_EXTENSIONS.has(ext)) {
+        cb(null, true);
+        return;
+      }
+      cb(new UnsupportedUploadError('UNSUPPORTED_IMAGE'));
+      return;
+    }
+    if (!mimeAllowed || !extAllowed) {
+      cb(new UnsupportedUploadError(isClaimedPdf(file) ? 'INVALID_PDF' : 'UNSUPPORTED_IMAGE'));
+      return;
+    }
+    cb(null, true);
+  },
 });
+
+const MAX_FILE_SIZE_ERROR_MSG: TrilingualText = {
+  en: 'File exceeds the 8 MB limit. Please upload a smaller photo or compressed PDF.',
+  hi: 'फ़ाइल 8 MB की सीमा से बड़ी है। कृपया छोटी फोटो या कॉम्पैक्ट PDF चुनें।',
+  hinglish: 'File 8 MB limit se badi hai. Kripya chhoti photo ya compressed PDF select karein.',
+};
+
+const INVALID_PDF_ERROR_MSG: TrilingualText = {
+  en: 'Invalid PDF file. Please upload a genuine downloaded PDF (starting with %PDF-) or switch to Upload Photo.',
+  hi: 'अमान्य PDF फ़ाइल। कृपया असली डाउनलोड की गई PDF अपलोड करें या "फोटो अपलोड" चुनें।',
+  hinglish: 'Yeh valid PDF file nahi hai. Kripya asli downloaded PDF upload karein ya Upload Photo mode chunein.',
+};
+
+const UNSUPPORTED_IMAGE_ERROR_MSG: TrilingualText = {
+  en: 'Unsupported file format. Please upload a clear JPG, PNG, WebP photo, or PDF document.',
+  hi: 'अमान्य फ़ाइल प्रकार। कृपया साफ JPG, PNG, WebP फोटो या PDF अपलोड करें।',
+  hinglish: 'Yeh file format supported nahi hai. Kripya saaf JPG, PNG, WebP photo ya PDF upload karein.',
+};
 
 // Verify actual magic bytes for JPEG, PNG, and WebP
 export function detectAllowedImageMime(buf: Buffer): string | null {
@@ -198,6 +279,27 @@ export function detectAllowedImageMime(buf: Buffer): string | null {
     return 'image/webp';
   }
   return null;
+}
+
+// Verify actual magic bytes for JPEG, PNG, WebP, and PDF (%PDF- = 25 50 44 46 2D)
+export function detectAllowedFileMime(buf: Buffer): string | null {
+  if (
+    buf.length >= 5 &&
+    buf[0] === 0x25 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x44 &&
+    buf[3] === 0x46 &&
+    buf[4] === 0x2d
+  ) {
+    return 'application/pdf';
+  }
+  return detectAllowedImageMime(buf);
+}
+
+// Detect password-protected / encrypted PDFs via trailer/dictionary /Encrypt entry
+export function isPdfEncrypted(buf: Buffer): boolean {
+  const view = buf.toString('latin1');
+  return /\/Encrypt\s+(?:\d+\s+\d+\s+R|<<)/.test(view);
 }
 
 const analyzeLimiter = rateLimit({
@@ -277,10 +379,20 @@ app.get('/api/samples', (_req: Request, res: Response) => {
 app.post(
   '/api/analyze',
   analyzeLimiter,
-  upload.single('photo'),
+  upload.fields([
+    { name: 'photo', maxCount: 1 },
+    { name: 'document', maxCount: 1 },
+    { name: 'file', maxCount: 1 },
+  ]),
   async (req: Request, res: Response) => {
     const startMs = Date.now();
     const requestId = crypto.randomUUID();
+    const filesMap = (req.files || {}) as Record<string, Express.Multer.File[]>;
+    const uploadedFile =
+      filesMap.photo?.[0] || filesMap.document?.[0] || filesMap.file?.[0] || undefined;
+
+    let inputType: InputFileType | undefined;
+    let fileSizeBytes: number | undefined;
 
     try {
       const sampleId = sanitizeUntrustedText(req.body?.sampleId, 40);
@@ -314,33 +426,61 @@ app.post(
         source = 'sample';
         rawExtraction = structuredClone(preset.extraction);
       } else {
-        if (!req.file || !req.file.buffer) {
+        if (!uploadedFile || !uploadedFile.buffer) {
           res.status(400).json({
             errorCode: 'MISSING_PHOTO',
             message: {
-              en: 'Please upload a land record photo (JPG, PNG, or WebP up to 8 MB) or tap "Try Sample Demo Record".',
-              hi: 'कृपया भूमि रिकॉर्ड की फोटो अपलोड करें (अधिकतम 8 MB) या "सैंपल डेमो रिकॉर्ड" चुनें।',
-              hinglish: 'Kripya land record ki photo upload karein (max 8 MB) ya "Try Sample Demo Record" dabayein.',
+              en: 'Please upload a land record photo (JPG/PNG/WebP) or PDF (max 8 MB), or tap "Try Sample Demo Record".',
+              hi: 'कृपया भूमि रिकॉर्ड की फोटो (JPG/PNG/WebP) या PDF अपलोड करें (अधिकतम 8 MB), या "सैंपल डेमो रिकॉर्ड" चुनें।',
+              hinglish: 'Kripya land record ki photo (JPG/PNG/WebP) ya PDF upload karein (max 8 MB), ya "Try Sample Demo Record" dabayein.',
             },
           });
           return;
         }
 
-        const detectedMime = detectAllowedImageMime(req.file.buffer);
+        const claimedPdf = isClaimedPdf(uploadedFile);
+        fileSizeBytes = uploadedFile.buffer.length;
+        const detectedMime = detectAllowedFileMime(uploadedFile.buffer);
+
         if (!detectedMime) {
+          const rejectCode = claimedPdf ? 'INVALID_PDF' : 'UNSUPPORTED_IMAGE';
+          // Zero-PII: NEVER log uploadedFile.originalname
+          logEvent('WARNING', 'upload_rejected_magic_bytes', {
+            requestId,
+            errorCode: rejectCode,
+            inputType: claimedPdf ? 'pdf' : 'image',
+            fileSizeBytes,
+          });
           res.status(400).json({
-            errorCode: 'UNSUPPORTED_IMAGE',
+            errorCode: rejectCode,
+            message: claimedPdf ? INVALID_PDF_ERROR_MSG : UNSUPPORTED_IMAGE_ERROR_MSG,
+          });
+          return;
+        }
+
+        inputType = detectedMime === 'application/pdf' ? 'pdf' : 'image';
+
+        if (inputType === 'pdf' && isPdfEncrypted(uploadedFile.buffer)) {
+          logEvent('WARNING', 'upload_rejected_encrypted_pdf', {
+            requestId,
+            errorCode: 'PDF_ENCRYPTED_OR_CORRUPT',
+            inputType,
+            fileSizeBytes,
+          });
+          res.status(422).json({
+            errorCode: 'PDF_ENCRYPTED_OR_CORRUPT',
+            stage: 'schema_validation',
             message: {
-              en: 'Unsupported file format. Please upload a clear JPG, PNG, or WebP photo.',
-              hi: 'अमान्य फ़ाइल प्रकार। कृपया साफ JPG, PNG या WebP फोटो अपलोड करें।',
-              hinglish: 'Yeh file format supported nahi hai. Kripya saaf JPG, PNG ya WebP photo upload karein.',
+              en: 'This PDF appears to be password-protected or encrypted. Please unlock the PDF first, or upload a clear photo/screenshot instead.',
+              hi: 'यह PDF पासवर्ड-सुरक्षित या एन्क्रिप्टेड है। कृपया पहले इसे अनलॉक करें, या इसके पन्नों की साफ फोटो/स्क्रीनशॉट अपलोड करें।',
+              hinglish: 'Yeh PDF password-protected ya encrypted hai. Pehle PDF unlock karein, ya uska saaf photo/screenshot upload karein.',
             },
           });
           return;
         }
 
-        rawExtraction = await extractLandRecordFromImage(
-          req.file.buffer,
+        rawExtraction = await extractLandRecordFromFile(
+          uploadedFile.buffer,
           detectedMime,
           applicant.selectedState,
         );
@@ -385,6 +525,7 @@ app.post(
         requestId,
         analyzedAtIso: new Date().toISOString(),
         source,
+        inputType,
         sampleId: sampleId || undefined,
         extraction: evaluated.extraction,
         applicantEcho: {
@@ -401,9 +542,11 @@ app.post(
         initialAnswer,
       };
 
+      // Zero-PII: NEVER log originalname, owner names, or file content
       logEvent('INFO', 'analyze_completed', {
         requestId,
         source,
+        ...(inputType ? { inputType, fileSizeBytes } : {}),
         detectedStateCode: evaluated.extraction.detectedStateCode,
         ownersCount: evaluated.extraction.owners.length,
         missingFieldsCount: evaluated.extraction.missingFields.length,
@@ -418,6 +561,7 @@ app.post(
 
       logEvent('ERROR', 'analyze_failed', {
         requestId,
+        ...(inputType ? { inputType, fileSizeBytes } : {}),
         stage: diag.stage,
         reason: diag.errorCode,
         httpStatus: diag.upstreamHttpStatus,
@@ -434,9 +578,11 @@ app.post(
         message: diag.userMessage,
       });
     } finally {
-      // Zero out in-memory photo bytes immediately after processing
-      if (req.file?.buffer) {
-        req.file.buffer.fill(0);
+      // Zero out all in-memory upload bytes immediately after processing (even on errors)
+      for (const list of Object.values(filesMap)) {
+        for (const f of list) {
+          if (f?.buffer) f.buffer.fill(0);
+        }
       }
     }
   },
@@ -503,16 +649,20 @@ app.post('/api/ask', askLimiter, async (req: Request, res: Response) => {
   }
 });
 
-// Multer error handler (e.g., >8 MB file upload)
+// Multer & upload filter error handler (e.g., >8 MB upload or disallowed file type)
 app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  if (err instanceof UnsupportedUploadError) {
+    res.status(400).json({
+      errorCode: err.errorCode,
+      message: err.errorCode === 'INVALID_PDF' ? INVALID_PDF_ERROR_MSG : UNSUPPORTED_IMAGE_ERROR_MSG,
+    });
+    return;
+  }
   if (err instanceof multer.MulterError) {
-    res.status(413).json({
+    const isTooLarge = err.code === 'LIMIT_FILE_SIZE';
+    res.status(isTooLarge ? 413 : 400).json({
       errorCode: err.code,
-      message: {
-        en: 'Photo exceeds the 8 MB limit. Please capture or choose a smaller image.',
-        hi: 'फोटो 8 MB की सीमा से बड़ी है। कृपया छोटी या साफ फोटो चुनें।',
-        hinglish: 'Photo 8 MB limit se badi hai. Kripya chhoti photo select karein.',
-      },
+      message: isTooLarge ? MAX_FILE_SIZE_ERROR_MSG : UNSUPPORTED_IMAGE_ERROR_MSG,
     });
     return;
   }

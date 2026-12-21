@@ -6,8 +6,8 @@
 ## Status — All 6 Phases Complete ✅
 - **Phase 1 (Design):** Architecture, trilingual schema (`en` | `hi` | `hinglish`), Scan-OCR Light/Dark UI spec, and $5/month FinOps model approved.
 - **Phase 2 (Bootstrap Infra):** `infra/setup.sh` provisioned APIs, `khetsaathi-runner` runtime SA, `khetsaathi-repo` Artifact Registry (3-image retention), and `khetsaathi-gemini-key` in Secret Manager.
-- **Phase 3 (Build Locally):** Full React 19 + Express + `@google/genai` (`gemini-4-hydrogen`) + deterministic 2-scheme rules engine + `nativeBridge` + multi-stage `Dockerfile`.
-- **Phase 4 (Test & Eval):** `15/15` unit/parser/API tests (`npm test`) and `16/16` (`100%`) live Gemini multimodal + prompt-injection evaluations (`npm run eval`).
+- **Phase 3 (Build Locally):** Full React 19 + Express + `@google/genai` (`gemini-4-hydrogen`) + Photo (JPG/PNG/WebP) & native PDF upload + deterministic 2-scheme rules engine + `nativeBridge` + multi-stage `Dockerfile`.
+- **Phase 4 (Test & Eval):** Automated unit/parser/API tests (`npm test`) and live Gemini multimodal, PDF & prompt-injection evaluations (`npm run eval`).
 - **Phase 5 (Deploy):** Live on Google Cloud Run in `asia-south1` (`geminisprint26del-4612`).
 - **Phase 6 (Operate):** Cloud Logging runbook (`infra/ops-queries.md`), 5xx AlertPolicy (`infra/alert-5xx.json`), CI/CD (`cloudbuild.yaml`), and safe `--dry-run` teardown (`infra/teardown.sh`).
 
@@ -15,8 +15,8 @@
 
 ## Architecture & Cost Envelope ($5.00/mo Hard Cap)
 - **Single Container on Cloud Run (`asia-south1`):** `min-instances=0`, `max-instances=2`, `1 vCPU`, `512Mi` RAM, `--no-invoker-iam-check`.
-- **Zero-Exposure AI Key:** `@google/genai` (`gemini-4-hydrogen`, `ThinkingLevel.LOW`) runs strictly inside `server/` reading `GOOGLE_API_KEY` from Secret Manager (`khetsaathi-gemini-key:latest`) via `khetsaathi-runner@geminisprint26del-4612.iam.gserviceaccount.com`.
-- **100% Stateless Privacy:** Patched `multer@2.5.0` RAM-only (`<=8 MB`) image processing + magic-byte validation + `buffer.fill(0)` cleanup; zero Firestore, zero Cloud Storage, zero `localStorage`, and zero PII in Cloud Logging.
+- **Zero-Exposure AI Key & Transient Resilience:** `@google/genai` (`gemini-4-hydrogen`, `ThinkingLevel.LOW`) runs strictly inside `server/` reading `GOOGLE_API_KEY` from Secret Manager (`khetsaathi-gemini-key:latest`) via `khetsaathi-runner@geminisprint26del-4612.iam.gserviceaccount.com`. Includes bounded retry (`2x` exponential backoff + jitter within a 54s budget) on transient `503`/`429` spikes, optional env-configured `GEMINI_FALLBACK_MODEL`, and clean `MODEL_BUSY` (`503`) 1-tap retry UX without dropping the selected photo/PDF.
+- **100% Stateless Privacy & Dual Upload Modes (Photo + PDF):** Explicit **Upload Photo (JPG/PNG/WebP)** vs. **Upload PDF (`.pdf`)** selector on the Scan screen. Patched `multer@2.5.0` RAM-only (`<=8 MB`) upload + magic-byte validation (`%PDF-`, JPEG, PNG, WebP) + encrypted-PDF rejection + `inlineData` native Gemini PDF parsing (zero Files API, zero `poppler`/`pdf2pic`) + `buffer.fill(0)` cleanup; zero Firestore, zero Cloud Storage, zero `localStorage`, and zero filenames or PII in Cloud Logging.
 - **Strictly 2 Sprint Deck Schemes:** **Crop Insurance (PMFBY)** and **Input Support** (*transparent illustrative rules badged to verify on your official State Agriculture Portal*).
 - **Monthly Cost Envelope:** **$0.00/month** when idle (scales to zero, free-tier Secret Manager/Artifact Registry/Logging) and **~$0.00–$0.25/month** for typical sprint/demo traffic (~500 checks), well inside the **$5.00 USD/month** hard cap.
 
@@ -29,8 +29,8 @@ KhetSathi/
 ├── server/                     # Express API, stateless @google/genai OCR/Q&A, 2-scheme rulesEngine
 ├── shared/                     # Unified Trilingual types, 36 States/UTs, 3 sample presets
 ├── tests/
-│   ├── core.test.ts            # 15 automated unit, parser, security & HTTP API tests
-│   └── eval-gemini.ts          # 16-case live Gemini multimodal & prompt-injection eval suite
+│   ├── core.test.ts            # Automated unit, parser, PDF/image security & HTTP API tests
+│   └── eval-gemini.ts          # 18-case live Gemini multimodal, PDF & prompt-injection eval suite
 ├── infra/
 │   ├── setup.sh                # Phase 2: Idempotent GCP bootstrap
 │   ├── ar-cleanup-policy.json  # Artifact Registry 3-image retention policy
@@ -50,8 +50,8 @@ KhetSathi/
 
 ```powershell
 npm install
-npm test          # 15/15 unit, parser, security & HTTP API tests (~2s, 0 API tokens)
-npm run eval      # 16/16 live Gemini 4 Hydrogen multimodal & prompt-injection evals
+npm test          # Unit, parser, PDF/image security & HTTP API tests (~2s, 0 API tokens)
+npm run eval      # 18-case live Gemini 4 Hydrogen multimodal, PDF & prompt-injection evals
 npm run build
 npm start         # Local production preview at http://localhost:8080
 ```
@@ -108,7 +108,7 @@ To wrap KhetSaathi into an Android `.apk` using `react-native-webview`:
      onMessage={(event) => {
        const msg = JSON.parse(event.nativeEvent.data);
        // Optional native handlers for msg.type:
-       // 'PICK_IMAGE' -> reply with window.postMessage(JSON.stringify({ type: 'IMAGE_PICKED', base64, mimeType, fileName }))
+       // 'PICK_IMAGE' / 'PICK_PDF' -> reply with window.postMessage(JSON.stringify({ type: 'IMAGE_PICKED' | 'PDF_PICKED', base64, mimeType, fileName }))
        // 'START_SPEECH_INPUT' -> reply with { type: 'SPEECH_RESULT', transcript }
        // 'SPEAK_TEXT' / 'STOP_SPEECH' -> native TTS (expo-speech / react-native-tts)
        // 'SHARE_SUMMARY' -> native Android Share sheet with msg.plainText / msg.html

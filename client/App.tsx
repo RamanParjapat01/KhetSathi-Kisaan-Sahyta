@@ -1,15 +1,52 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  BookOpen,
+  Camera,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  FileText,
+  FileUp,
+  ImageUp,
+  Info,
+  Layers,
+  Loader2,
+  Mic,
+  MinusCircle,
+  Moon,
+  Printer,
+  RefreshCw,
+  RotateCcw,
+  ScanLine,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Sun,
+  Trash2,
+  Users,
+  Volume2,
+  Wrench,
+  X,
+  XCircle,
+} from 'lucide-react';
 import type {
   AnalysisResponse,
   CropSeason,
   FarmerCategory,
   NameMatchTier,
   SamplePreset,
+  SchemeStatus,
   SupportedLang,
   TrilingualText,
 } from '../shared/types';
 import { INDIAN_STATES_AND_UTS } from '../shared/states';
 import { SAMPLE_PRESETS } from '../shared/samples';
+import { AgriScene3D } from './components/AgriScene3D';
 import {
   MATCH_TIER_LABELS,
   SCHEME_STATUS_LABELS,
@@ -18,10 +55,13 @@ import {
 } from './i18n';
 import {
   exportOrShareSummary,
+  formatFileSize,
   getApiUrl,
+  hasPdfMagicHeader,
+  isPdfFile,
   isReactNativeWebView,
   optimizePhotoInMemory,
-  postToNativeBridge,
+  pickFileViaNativeBridge,
   speakAloud,
   startSpeechCapture,
   stopSpeakingAloud,
@@ -30,13 +70,85 @@ import {
 
 type ActiveTab = 'scan' | 'report' | 'fixes';
 
+function BrandMark() {
+  return (
+    <svg
+      className="ks-brand-mark"
+      viewBox="0 0 32 32"
+      fill="none"
+      aria-hidden="true"
+    >
+      <rect width="32" height="32" rx="9" fill="var(--accent)" />
+      <path
+        d="M8.5 11.5V9.8a1.8 1.8 0 0 1 1.8-1.8h1.7M20 8h1.7a1.8 1.8 0 0 1 1.8 1.8v1.7M23.5 20.5v1.7a1.8 1.8 0 0 1-1.8 1.8H20M12 24h-1.7a1.8 1.8 0 0 1-1.8-1.8v-1.7"
+        stroke="var(--accent-contrast)"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeOpacity="0.92"
+      />
+      <path
+        d="M11.2 20.4c0-4.8 3.5-8.4 9.2-9.1-.8 5.7-4.4 9.1-9.2 9.1Z"
+        fill="var(--accent-contrast)"
+        fillOpacity="0.95"
+      />
+      <path
+        d="M11.4 20.2c2.1-2 4.1-3.6 6.8-5"
+        stroke="var(--accent)"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function tierPillClass(tier: NameMatchTier): string {
+  switch (tier) {
+    case 'verified':
+      return 'ks-pill ks-pill-ok';
+    case 'possible_variation':
+      return 'ks-pill ks-pill-warn';
+    case 'critical_mismatch':
+      return 'ks-pill ks-pill-danger';
+    default:
+      return 'ks-pill ks-pill-neutral';
+  }
+}
+
+function TierIcon({ tier, size = 14 }: { tier: NameMatchTier; size?: number }) {
+  switch (tier) {
+    case 'verified':
+      return <CheckCircle2 size={size} strokeWidth={2} aria-hidden="true" />;
+    case 'possible_variation':
+      return <AlertTriangle size={size} strokeWidth={2} aria-hidden="true" />;
+    case 'critical_mismatch':
+      return <XCircle size={size} strokeWidth={2} aria-hidden="true" />;
+    default:
+      return <MinusCircle size={size} strokeWidth={2} aria-hidden="true" />;
+  }
+}
+
+function schemePillClass(status: SchemeStatus): string {
+  if (status === 'ready') return 'ks-pill ks-pill-ok';
+  if (status === 'check_tenant_rules') return 'ks-pill ks-pill-warn';
+  return 'ks-pill ks-pill-danger';
+}
+
+function SchemeStatusIcon({ status, size = 14 }: { status: SchemeStatus; size?: number }) {
+  if (status === 'ready') return <CheckCircle2 size={size} strokeWidth={2} aria-hidden="true" />;
+  if (status === 'check_tenant_rules') return <AlertTriangle size={size} strokeWidth={2} aria-hidden="true" />;
+  return <XCircle size={size} strokeWidth={2} aria-hidden="true" />;
+}
+
 export default function App() {
-  // Zero localStorage persistence for farmer PII (safe on shared CSC/VLE devices)
+  // Zero localStorage/sessionStorage persistence for farmer data (safe on shared CSC/VLE devices)
   const [lang, setLang] = useState<SupportedLang>('en');
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [activeTab, setActiveTab] = useState<ActiveTab>('scan');
 
-  // Form & photo state (in-memory only)
+  // Form & upload state (strictly in-memory)
+  const [uploadMode, setUploadMode] = useState<'image' | 'pdf'>('image');
+  const [isDragOver, setIsDragOver] = useState<boolean>(false);
+  const [showMoreOptions, setShowMoreOptions] = useState<boolean>(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [activeSampleId, setActiveSampleId] = useState<string>('');
@@ -49,28 +161,70 @@ export default function App() {
   const [cropName, setCropName] = useState<string>('');
   const [initialQuestion, setInitialQuestion] = useState<string>('');
 
-  // Result & Q&A state
+  // Result, progress & interactive state
   const [loading, setLoading] = useState<boolean>(false);
+  const [loadingStep, setLoadingStep] = useState<number>(0);
   const [errorBanner, setErrorBanner] = useState<TrilingualText | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [result, setResult] = useState<AnalysisResponse | null>(null);
-  const [openJargonIndex, setOpenJargonIndex] = useState<number | null>(0);
+  const [openJargonIndex, setOpenJargonIndex] = useState<number | null>(null);
+  const [checkedFixSteps, setCheckedFixSteps] = useState<Record<number, boolean>>({});
 
   // Follow-up Q&A & voice state
   const [qaInput, setQaInput] = useState<string>('');
   const [qaLoading, setQaLoading] = useState<boolean>(false);
   const [qaHistory, setQaHistory] = useState<Array<{ q: string; a: TrilingualText }>>([]);
   const [speechStatus, setSpeechStatus] = useState<string | null>(null);
-  const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
+  const [listeningTarget, setListeningTarget] = useState<'initial' | 'qa' | null>(null);
+  const [speakingKey, setSpeakingKey] = useState<string | null>(null);
 
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const stopRecognitionRef = useRef<(() => void) | null>(null);
 
+  // Sync theme attribute + mobile browser theme-color meta
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', theme === 'dark' ? '#0B1210' : '#F6F7F4');
+    }
   }, [theme]);
 
+  // Sync HTML lang/data-lang so Devanagari matras get taller line-height
+  useEffect(() => {
+    document.documentElement.setAttribute('lang', lang === 'hi' ? 'hi' : 'en');
+    document.documentElement.setAttribute('data-lang', lang);
+  }, [lang]);
+
+  // Advance calm 3-step scanning indicator while waiting for API
+  useEffect(() => {
+    if (!loading) {
+      setLoadingStep(0);
+      return;
+    }
+    setLoadingStep(0);
+    const t1 = window.setTimeout(() => setLoadingStep(1), 1100);
+    const t2 = window.setTimeout(() => setLoadingStep(2), 2900);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [loading]);
+
+  // Close jargon bottom sheet / modal on Escape key
+  useEffect(() => {
+    if (openJargonIndex === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenJargonIndex(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openJargonIndex]);
+
+  // Clean up object URLs & active speech hooks
   useEffect(() => {
     return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -79,26 +233,49 @@ export default function App() {
     };
   }, [previewUrl]);
 
-  // Listen for base64 camera images or speech transcripts from React Native WebView wrapper
+  // Listen for base64 image/PDF payloads or speech transcripts from React Native WebView wrapper
   useEffect(() => {
     return subscribeNativeBridgeMessages((msg) => {
-      if (msg.type === 'IMAGE_PICKED' && typeof msg.base64 === 'string') {
-        const mime = typeof msg.mimeType === 'string' ? msg.mimeType : 'image/jpeg';
+      if (
+        (msg.type === 'IMAGE_PICKED' ||
+          msg.type === 'PDF_PICKED' ||
+          msg.type === 'DOCUMENT_PICKED' ||
+          msg.type === 'FILE_PICKED') &&
+        typeof msg.base64 === 'string'
+      ) {
+        const isPdfMsg =
+          msg.type === 'PDF_PICKED' ||
+          (typeof msg.mimeType === 'string' && msg.mimeType.toLowerCase().includes('pdf')) ||
+          (typeof msg.fileName === 'string' && msg.fileName.toLowerCase().endsWith('.pdf'));
+        const mime =
+          typeof msg.mimeType === 'string'
+            ? msg.mimeType
+            : isPdfMsg
+              ? 'application/pdf'
+              : 'image/jpeg';
+        const fallbackName = isPdfMsg ? 'land_record.pdf' : 'captured_ror.jpg';
         const byteChars = atob(msg.base64);
         const bytes = new Uint8Array(byteChars.length);
         for (let i = 0; i < byteChars.length; i++) {
           bytes[i] = byteChars.charCodeAt(i);
         }
-        const file = new File([bytes], (msg.fileName as string) || 'captured_ror.jpg', {
+        const file = new File([bytes], (msg.fileName as string) || fallbackName, {
           type: mime,
         });
-        void handlePhotoSelected(file);
+        if (isPdfMsg) {
+          setUploadMode('pdf');
+          void handlePdfSelected(file);
+        } else {
+          setUploadMode('image');
+          void handlePhotoSelected(file);
+        }
       } else if (msg.type === 'SPEECH_RESULT' && typeof msg.transcript === 'string') {
         if (activeTab === 'fixes') {
           setQaInput(msg.transcript);
         } else {
           setInitialQuestion(msg.transcript);
         }
+        setListeningTarget(null);
         setSpeechStatus(null);
       }
     });
@@ -116,25 +293,95 @@ export default function App() {
     );
   }, [stateQuery]);
 
+  function switchUploadMode(nextMode: 'image' | 'pdf') {
+    if (nextMode === uploadMode) return;
+    setErrorBanner(null);
+    setErrorCode(null);
+    setUploadMode(nextMode);
+    if (selectedFile) {
+      const currentIsPdf = isPdfFile(selectedFile);
+      if ((nextMode === 'pdf' && !currentIsPdf) || (nextMode === 'image' && currentIsPdf)) {
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        setPreviewUrl(null);
+        setSelectedFile(null);
+      }
+    }
+  }
+
+  function triggerFilePicker() {
+    if (uploadMode === 'pdf') {
+      if (!pickFileViaNativeBridge('pdf', 'files')) {
+        pdfInputRef.current?.click();
+      }
+    } else if (!pickFileViaNativeBridge('image', 'gallery')) {
+      galleryInputRef.current?.click();
+    }
+  }
+
   async function handlePhotoSelected(rawFile: File) {
     setErrorBanner(null);
+    setErrorCode(null);
+    if (isPdfFile(rawFile)) {
+      setUploadMode('pdf');
+      await handlePdfSelected(rawFile);
+      return;
+    }
     if (rawFile.size > 8 * 1024 * 1024) {
-      setErrorBanner({
-        en: 'Photo exceeds 8 MB limit. Please pick a smaller or clearer image.',
-        hi: 'फोटो 8 MB से बड़ी है। कृपया छोटी फोटो चुनें।',
-        hinglish: 'Photo 8 MB limit se badi hai. Chhoti photo select karein.',
-      });
+      setErrorBanner(UI_COPY.errFileTooLarge);
+      return;
+    }
+    const allowedImageTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const nameLower = (rawFile.name || '').toLowerCase();
+    const looksLikeImage =
+      allowedImageTypes.includes((rawFile.type || '').toLowerCase()) ||
+      /\.(jpe?g|png|webp)$/.test(nameLower);
+    if (!looksLikeImage) {
+      setErrorBanner(UI_COPY.errInvalidPhoto);
       return;
     }
     const optimized = await optimizePhotoInMemory(rawFile);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setUploadMode('image');
     setSelectedFile(optimized);
     setPreviewUrl(URL.createObjectURL(optimized));
     setActiveSampleId('');
   }
 
+  async function handlePdfSelected(rawFile: File) {
+    setErrorBanner(null);
+    setErrorCode(null);
+    if (rawFile.size > 8 * 1024 * 1024) {
+      setErrorBanner(UI_COPY.errFileTooLarge);
+      return;
+    }
+    if (!isPdfFile(rawFile) || !(await hasPdfMagicHeader(rawFile))) {
+      setErrorBanner(UI_COPY.errInvalidPdf);
+      return;
+    }
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(null);
+    }
+    setUploadMode('pdf');
+    setSelectedFile(rawFile);
+    setActiveSampleId('');
+  }
+
+  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setIsDragOver(false);
+    const f = e.dataTransfer.files?.[0];
+    if (!f) return;
+    if (uploadMode === 'pdf' || isPdfFile(f)) {
+      void handlePdfSelected(f);
+    } else {
+      void handlePhotoSelected(f);
+    }
+  }
+
   async function runSampleDemo(preset: SamplePreset) {
     setErrorBanner(null);
+    setErrorCode(null);
     setActiveSampleId(preset.id);
     if (previewUrl) {
       URL.revokeObjectURL(previewUrl);
@@ -172,6 +419,7 @@ export default function App() {
   }) {
     setLoading(true);
     setErrorBanner(null);
+    setErrorCode(null);
 
     try {
       const targetSample = overrides?.sampleIdOverride ?? activeSampleId;
@@ -195,11 +443,7 @@ export default function App() {
         });
       } else {
         if (!selectedFile) {
-          setErrorBanner({
-            en: 'Please capture/upload a land record photo OR tap "Try Sample Demo Record".',
-            hi: 'कृपया भूमि रिकॉर्ड की फोटो चुनें या "सैंपल डेमो रिकॉर्ड" बटन दबाएँ।',
-            hinglish: 'Kripya land record ki photo select karein ya "Try Sample Demo Record" dabayein.',
-          });
+          setErrorBanner(UI_COPY.errMissingFile);
           setLoading(false);
           return;
         }
@@ -222,19 +466,20 @@ export default function App() {
 
       const data = await response.json();
       if (!response.ok) {
-        setErrorBanner(
-          data?.message || {
-            en: 'Unable to check record right now.',
-            hi: 'अभी रिकॉर्ड जाँचा नहीं जा सका।',
-            hinglish: 'Abhi record check nahi ho paya.',
-          },
-        );
+        const code = typeof data?.errorCode === 'string' ? data.errorCode : null;
+        setErrorCode(code);
+        if (code === 'MODEL_BUSY' || response.status === 503) {
+          setErrorBanner(data?.message || UI_COPY.errModelBusy);
+        } else {
+          setErrorBanner(data?.message || UI_COPY.errGenericAnalyze);
+        }
         return;
       }
 
       const parsed = data as AnalysisResponse;
       setResult(parsed);
-      setOpenJargonIndex(0);
+      setOpenJargonIndex(null);
+      setCheckedFixSteps({});
       if (parsed.initialAnswer && (overrides?.questionOverride ?? initialQuestion)) {
         setQaHistory([
           {
@@ -247,22 +492,18 @@ export default function App() {
       }
       setActiveTab('report');
     } catch {
-      setErrorBanner({
-        en: 'Network connection error. Please check internet connectivity and try again.',
-        hi: 'नेटवर्क त्रुटि। कृपया इंटरनेट कनेक्शन जाँचकर पुनः प्रयास करें।',
-        hinglish: 'Network issue hai. Internet check karke dobara try karein.',
-      });
+      setErrorBanner(UI_COPY.errNetwork);
     } finally {
       setLoading(false);
     }
   }
 
-  async function handleAskQuestion(e: React.FormEvent) {
-    e.preventDefault();
-    if (!result || !qaInput.trim()) return;
-    const questionText = qaInput.trim();
+  async function askQuestionText(rawQuestion: string) {
+    if (!result || !rawQuestion.trim() || qaLoading) return;
+    const questionText = rawQuestion.trim();
     setQaLoading(true);
     setErrorBanner(null);
+    setErrorCode(null);
 
     try {
       const response = await fetch(getApiUrl('/api/ask'), {
@@ -278,30 +519,41 @@ export default function App() {
       });
       const data = await response.json();
       if (!response.ok) {
-        setErrorBanner(data?.message || null);
+        const code = typeof data?.errorCode === 'string' ? data.errorCode : null;
+        setErrorCode(code);
+        setErrorBanner(
+          code === 'MODEL_BUSY'
+            ? data?.message || UI_COPY.errModelBusy
+            : data?.message || UI_COPY.errQaReach,
+        );
         return;
       }
-      setQaHistory((prev) => [{ q: questionText, a: data.answer as TrilingualText }, ...prev]);
+      setQaHistory((prev) => [...prev, { q: questionText, a: data.answer as TrilingualText }]);
       setQaInput('');
     } catch {
-      setErrorBanner({
-        en: 'Could not reach KhetSaathi Q&A right now.',
-        hi: 'अभी प्रश्नोत्तर सेवा से संपर्क नहीं हो सका।',
-        hinglish: 'Abhi Q&A server se connect nahi ho paya.',
-      });
+      setErrorBanner(UI_COPY.errQaReach);
     } finally {
       setQaLoading(false);
     }
   }
 
+  function handleAskSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    void askQuestionText(qaInput);
+  }
+
   function handleClearFarmer() {
     stopSpeakingAloud();
-    setIsSpeaking(false);
+    stopRecognitionRef.current?.();
+    setSpeakingKey(null);
+    setListeningTarget(null);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setUploadMode('image');
     setSelectedFile(null);
     setPreviewUrl(null);
     setActiveSampleId('');
     setSelectedState('AUTO');
+    setStateQuery('');
     setAadhaarName('');
     setBankPassbookName('');
     setFarmerCategory('landowner');
@@ -311,13 +563,22 @@ export default function App() {
     setResult(null);
     setQaHistory([]);
     setQaInput('');
+    setCheckedFixSteps({});
+    setOpenJargonIndex(null);
     setErrorBanner(null);
+    setErrorCode(null);
     setStatusToast(null);
     setActiveTab('scan');
   }
 
   function handleVoiceButton(target: 'initial' | 'qa') {
+    if (listeningTarget === target) {
+      stopRecognitionRef.current?.();
+      setListeningTarget(null);
+      return;
+    }
     stopRecognitionRef.current?.();
+    setListeningTarget(target);
     stopRecognitionRef.current = startSpeechCapture({
       lang,
       onResult: (transcript) => {
@@ -326,1018 +587,1753 @@ export default function App() {
         } else {
           setInitialQuestion((prev) => (prev ? `${prev} ${transcript}` : transcript));
         }
+        setListeningTarget(null);
       },
-      onStatus: setSpeechStatus,
+      onStatus: (msg) => {
+        setSpeechStatus(msg);
+        if (!msg) setListeningTarget(null);
+      },
     });
+  }
+
+  function toggleSpeak(key: string, text: string) {
+    if (speakingKey === key) {
+      stopSpeakingAloud();
+      setSpeakingKey(null);
+      return;
+    }
+    setSpeakingKey(key);
+    speakAloud(text, lang, () => setSpeakingKey(null));
   }
 
   function handleReadReportAloud() {
     if (!result) return;
-    if (isSpeaking) {
-      stopSpeakingAloud();
-      setIsSpeaking(false);
-      return;
-    }
     const summarySpeech = [
       tText(result.nameMatch.headline, lang),
       ...result.schemes.map((s) => `${tText(s.title, lang)}: ${tText(s.summary, lang)}`),
     ].join(' ');
-    setIsSpeaking(true);
-    speakAloud(summarySpeech, lang, () => setIsSpeaking(false));
+    toggleSpeak('report', summarySpeech);
   }
 
   async function handleExport(mode: 'download_or_share' | 'print') {
     if (!result) return;
+    if (mode === 'print' && !isReactNativeWebView()) {
+      window.print();
+      return;
+    }
     const msg = await exportOrShareSummary(result, lang, mode);
     setStatusToast(msg);
-    setTimeout(() => setStatusToast(null), 4000);
+    window.setTimeout(() => setStatusToast(null), 4000);
   }
 
-  function tierBadgeClasses(tier: NameMatchTier): string {
-    switch (tier) {
-      case 'verified':
-        return 'bg-emerald-100 text-emerald-900 border-emerald-300';
-      case 'possible_variation':
-        return 'bg-amber-100 text-amber-900 border-amber-300';
-      case 'critical_mismatch':
-        return 'bg-rose-100 text-rose-900 border-rose-300';
-      default:
-        return 'bg-slate-100 text-slate-800 border-slate-300';
-    }
+  function toggleFixStep(stepNum: number) {
+    setCheckedFixSteps((prev) => ({ ...prev, [stepNum]: !prev[stepNum] }));
   }
 
-  const presetTileBg: Record<SamplePreset['badgeColor'], string> = {
-    yellow: '#EAD25E',
-    sky: '#7AD7F0',
-    mint: '#7AE582',
-    lavender: '#A5B4FC',
-  };
+  const completedFixesCount = result
+    ? result.officeFixes.filter((f) => Boolean(checkedFixSteps[f.stepNumber])).length
+    : 0;
+
+  const scanSteps = [UI_COPY.scanStep1, UI_COPY.scanStep2, UI_COPY.scanStep3];
+
+  const navItems: Array<{ id: ActiveTab; label: TrilingualText; Icon: typeof ScanLine }> = [
+    { id: 'scan', label: UI_COPY.navScan, Icon: ScanLine },
+    { id: 'report', label: UI_COPY.navReport, Icon: FileText },
+    { id: 'fixes', label: UI_COPY.navFixes, Icon: Wrench },
+  ];
+
+  const activeJargon =
+    result && openJargonIndex !== null ? result.extraction.jargonGlossary[openJargonIndex] ?? null : null;
+
+  const confidenceLabel = result
+    ? result.extraction.confidence === 'high'
+      ? UI_COPY.confHigh
+      : result.extraction.confidence === 'medium'
+        ? UI_COPY.confMedium
+        : UI_COPY.confLow
+    : null;
+
+  const confidenceClass = result
+    ? result.extraction.confidence === 'high'
+      ? 'ks-pill ks-pill-ok'
+      : result.extraction.confidence === 'medium'
+        ? 'ks-pill ks-pill-warn'
+        : 'ks-pill ks-pill-danger'
+    : 'ks-pill ks-pill-neutral';
+
+  const quickQuestions = [UI_COPY.quickQ1, UI_COPY.quickQ2, UI_COPY.quickQ3];
+
+  const langOptions: Array<{ id: SupportedLang; shortLabel: string; fullLabel: string }> = [
+    { id: 'en', shortLabel: 'EN', fullLabel: 'English' },
+    { id: 'hi', shortLabel: 'हि', fullLabel: 'हिन्दी' },
+    { id: 'hinglish', shortLabel: 'Hing', fullLabel: 'Hinglish' },
+  ];
+
+  const locationSummary = result
+    ? [
+        result.extraction.location.village,
+        result.extraction.location.tehsilOrTaluka,
+        result.extraction.location.district,
+      ]
+        .filter(Boolean)
+        .join(', ')
+    : '';
 
   return (
-    <div className="app-shell">
-      {/* Sticky Top Header (matches Scan OCR minimal header + 3-language bar) */}
-      <header
-        className="sticky top-0 z-30 px-4 pt-3 pb-2.5 border-b"
-        style={{
-          backgroundColor: 'var(--bg-shell)',
-          borderColor: 'var(--border-card)',
-        }}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <span
-              aria-hidden="true"
-              className="inline-flex flex-col justify-center gap-1 w-7 h-7"
-            >
-              <span className="h-0.5 w-5 rounded bg-emerald-400" />
-              <span className="h-0.5 w-4 rounded bg-emerald-400" />
-              <span className="h-0.5 w-5 rounded bg-emerald-400" />
-            </span>
-            <div>
-              <h1 className="text-base font-bold leading-tight tracking-tight">
-                KhetSaathi <span className="font-normal opacity-80">खेतसाथी</span>
-              </h1>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                {tText(UI_COPY.appSubtitle, lang)}
-              </p>
-            </div>
-          </div>
-
+    <div className="ks-shell">
+      {/* Sticky Frosted Header — comfortably single-line even at 360px */}
+      <header className="ks-header">
+        <div className="ks-header-inner">
           <button
             type="button"
-            onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
-            aria-label="Toggle Light or Dark Theme"
-            className="min-w-[48px] min-h-[48px] rounded-xl border flex items-center justify-center text-sm font-medium"
-            style={{
-              borderColor: 'var(--border-input)',
-              backgroundColor: 'var(--bg-subtle)',
-            }}
+            className="ks-brand"
+            onClick={() => setActiveTab('scan')}
+            aria-label={tText(UI_COPY.appBrand, lang)}
           >
-            {theme === 'light' ? '☾ Dark' : '☀ Light'}
+            <BrandMark />
+            <span className="ks-brand-name">{tText(UI_COPY.appBrand, lang)}</span>
           </button>
-        </div>
 
-        {/* Trilingual Switcher: English | हिन्दी | Hinglish (>=48px touch height) */}
-        <div
-          role="group"
-          aria-label="Language Switcher"
-          className="grid grid-cols-3 gap-1.5 mt-2.5 p-1 rounded-xl"
-          style={{ backgroundColor: 'var(--bg-subtle)' }}
-        >
-          {(
-            [
-              { id: 'en', label: 'English' },
-              { id: 'hi', label: 'हिन्दी' },
-              { id: 'hinglish', label: 'Hinglish' },
-            ] as const
-          ).map((item) => {
-            const active = lang === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setLang(item.id)}
-                className="min-h-[44px] rounded-lg text-sm font-semibold transition-all"
-                style={{
-                  backgroundColor: active ? 'var(--mint-primary)' : 'transparent',
-                  color: active ? '#062e16' : 'var(--text-secondary)',
-                }}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+          {/* Desktop Centered Pill Nav (>= 960px) */}
+          <nav className="ks-desktop-nav" aria-label="Primary navigation">
+            {navItems.map(({ id, label, Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  data-active={active}
+                  onClick={() => setActiveTab(id)}
+                  className="ks-desktop-tab"
+                >
+                  <Icon size={15} strokeWidth={2} aria-hidden="true" />
+                  <span>{tText(label, lang)}</span>
+                  {id === 'report' && result && !active && (
+                    <span className="ks-tab-dot" aria-hidden="true" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right Controls: 3-language pill switcher + Theme icon toggle */}
+          <div className="ks-header-controls">
+            <div
+              className="ks-lang-group"
+              role="group"
+              aria-label={tText(UI_COPY.langSwitcherAria, lang)}
+            >
+              {langOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-active={lang === opt.id}
+                  onClick={() => setLang(opt.id)}
+                  aria-pressed={lang === opt.id}
+                  title={opt.fullLabel}
+                  aria-label={opt.fullLabel}
+                  className="ks-lang-btn"
+                >
+                  {opt.shortLabel}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+              aria-label={
+                theme === 'light'
+                  ? tText(UI_COPY.themeToDarkAria, lang)
+                  : tText(UI_COPY.themeToLightAria, lang)
+              }
+              className="ks-icon-btn"
+            >
+              {theme === 'light' ? (
+                <Moon size={17} strokeWidth={1.9} aria-hidden="true" />
+              ) : (
+                <Sun size={17} strokeWidth={1.9} aria-hidden="true" />
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 px-4 py-4 space-y-4">
+      <main className="ks-main">
+        {/* Global Alerts / Toasts */}
         {errorBanner && (
           <div
             role="alert"
-            className="rounded-2xl border border-rose-300 bg-rose-50 text-rose-950 px-4 py-3 text-sm font-medium flex items-start justify-between gap-3"
+            className="ks-no-print rounded-[16px] border px-4 py-3 text-sm font-medium space-y-2.5"
+            style={{
+              backgroundColor: 'var(--danger-bg)',
+              borderColor: 'var(--danger-border)',
+              color: 'var(--danger-text)',
+            }}
           >
-            <span>{tText(errorBanner, lang)}</span>
-            <button
-              type="button"
-              onClick={() => setErrorBanner(null)}
-              className="min-w-[36px] min-h-[36px] font-bold text-rose-800"
-              aria-label="Dismiss message"
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
-        {speechStatus && (
-          <div className="rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-950 px-3.5 py-2.5 text-xs font-medium">
-            🎙 {speechStatus}
-          </div>
-        )}
-
-        {statusToast && (
-          <div className="rounded-xl border border-indigo-300 bg-indigo-50 text-indigo-950 px-3.5 py-2.5 text-xs font-semibold">
-            ✓ {statusToast}
-          </div>
-        )}
-
-        {/* ==================== TAB 1: SCAN ROR ==================== */}
-        {activeTab === 'scan' && (
-          <>
-            {/* Top Scan OCR Card (matches UI reference illustration + mint outline CTA + file rows) */}
-            <section className="ocr-card p-5 space-y-4">
-              {/* Pastel 3-card fan SVG matching reference screenshot */}
-              <div className="flex justify-center pt-1 pb-1">
-                <svg
-                  width="150"
-                  height="88"
-                  viewBox="0 0 150 88"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <rect x="26" y="18" width="98" height="6" rx="3" fill="#CBD5E1" opacity="0.35" />
-                  <rect x="34" y="34" width="84" height="6" rx="3" fill="#CBD5E1" opacity="0.25" />
-                  <circle cx="24" cy="24" r="2.5" fill="#7AE582" />
-                  <circle cx="126" cy="30" r="2.5" fill="#7AD7F0" />
-                  <g transform="rotate(-14 48 44)">
-                    <rect x="32" y="20" width="36" height="44" rx="6" fill="#818CF8" />
-                    <rect x="38" y="30" width="22" height="3" rx="1.5" fill="#E0E7FF" />
-                    <rect x="38" y="37" width="16" height="3" rx="1.5" fill="#E0E7FF" />
-                  </g>
-                  <g transform="rotate(14 96 42)">
-                    <rect x="80" y="18" width="36" height="44" rx="6" fill="#EAD25E" />
-                    <rect x="86" y="28" width="20" height="3" rx="1.5" fill="#FEF9C3" />
-                    <rect x="86" y="35" width="15" height="3" rx="1.5" fill="#FEF9C3" />
-                  </g>
-                  <rect x="57" y="26" width="38" height="46" rx="6" fill="#7AE582" />
-                  <rect x="64" y="37" width="24" height="3.2" rx="1.6" fill="#ECFDF5" />
-                  <rect x="64" y="44" width="18" height="3.2" rx="1.6" fill="#ECFDF5" />
-                  <rect x="64" y="59" width="10" height="5" rx="2" fill="#ECFDF5" />
-                </svg>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle size={18} strokeWidth={2} className="shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{tText(errorBanner, lang)}</span>
               </div>
-
-              {/* Hidden File Inputs (Gallery + Rear Camera) */}
-              <input
-                ref={galleryInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handlePhotoSelected(f);
-                  e.target.value = '';
-                }}
-              />
-              <input
-                ref={cameraInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                capture="environment"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handlePhotoSelected(f);
-                  e.target.value = '';
-                }}
-              />
-
               <button
                 type="button"
                 onClick={() => {
-                  if (!postToNativeBridge({ type: 'PICK_IMAGE', source: 'gallery' })) {
-                    galleryInputRef.current?.click();
-                  }
+                  setErrorBanner(null);
+                  setErrorCode(null);
                 }}
-                className="mint-outline-btn w-full text-xs sm:text-sm px-4"
+                aria-label={tText(UI_COPY.dismissAria, lang)}
+                className="min-w-[36px] min-h-[36px] rounded-full inline-flex items-center justify-center shrink-0"
+                style={{ color: 'var(--danger-text)' }}
               >
-                {tText(UI_COPY.uploadOutlineCta, lang)}
+                <X size={16} strokeWidth={2.2} aria-hidden="true" />
               </button>
-
-              {/* Selected Photo Tile (matches screenshot's pastel square + filename + check row) */}
-              {selectedFile && (
-                <div
-                  className="flex items-center justify-between gap-3 p-3 rounded-xl border"
-                  style={{
-                    borderColor: 'var(--border-card)',
-                    backgroundColor: 'var(--bg-subtle)',
-                  }}
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    {previewUrl ? (
-                      <img
-                        src={previewUrl}
-                        alt="Selected land record preview"
-                        className="w-11 h-11 rounded-lg object-cover shrink-0 border"
-                      />
-                    ) : (
-                      <div
-                        className="w-11 h-11 rounded-lg shrink-0"
-                        style={{ backgroundColor: '#7AE582' }}
-                      />
-                    )}
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold truncate">{selectedFile.name}</p>
-                      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                        {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB • RAM Ready
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className="w-6 h-6 rounded-full text-white text-xs flex items-center justify-center font-bold"
-                      style={{ backgroundColor: 'var(--badge-check)' }}
-                    >
-                      ✓
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (previewUrl) URL.revokeObjectURL(previewUrl);
-                        setSelectedFile(null);
-                        setPreviewUrl(null);
-                      }}
-                      className="min-w-[36px] min-h-[36px] text-xs font-semibold opacity-75"
-                      aria-label="Remove selected photo"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* One-Click Live Sprint Demo Section (Pastel square tiles matching screenshot) */}
-              <div className="pt-2 border-t" style={{ borderColor: 'var(--border-card)' }}>
-                <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
-                    {tText(UI_COPY.demoSectionTitle, lang)}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void runSampleDemo(SAMPLE_PRESETS[0])}
-                  className="mint-solid-btn w-full text-xs sm:text-sm px-4 mb-3"
-                >
-                  ⚡ {tText(UI_COPY.tryDefaultDemoBtn, lang)}
-                </button>
-
-                <div className="space-y-2.5">
-                  {SAMPLE_PRESETS.map((preset) => {
-                    const isSelected = activeSampleId === preset.id && !selectedFile;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        disabled={loading}
-                        onClick={() => void runSampleDemo(preset)}
-                        className="w-full text-left flex items-center justify-between gap-3 p-2.5 rounded-xl border transition-all min-h-[56px]"
-                        style={{
-                          borderColor: isSelected ? 'var(--mint-primary)' : 'var(--border-card)',
-                          backgroundColor: isSelected ? 'var(--bg-subtle)' : 'transparent',
-                        }}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span
-                            className="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center text-xs font-bold text-slate-900"
-                            style={{ backgroundColor: presetTileBg[preset.badgeColor] }}
-                          >
-                            {preset.extraction.detectedStateCode}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-sm font-semibold truncate">
-                              {tText(preset.label, lang)}
-                            </p>
-                            <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                              {tText(preset.subtitle, lang)}
-                            </p>
-                          </div>
-                        </div>
-                        <span
-                          className="w-6 h-6 rounded-full text-white text-xs flex items-center justify-center shrink-0"
-                          style={{
-                            backgroundColor: isSelected ? '#16A34A' : 'var(--badge-check)',
-                          }}
-                        >
-                          ✓
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </section>
-
-            {/* Bottom Form Card (State Selector + Applicant Mismatch Inputs + Glowing Camera Tile + Done CTA) */}
-            <section className="ocr-card p-5 space-y-3.5">
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  {tText(UI_COPY.stateSelectorLabel, lang)}
-                </label>
-                <input
-                  type="search"
-                  value={stateQuery}
-                  onChange={(e) => setStateQuery(e.target.value)}
-                  placeholder={tText(UI_COPY.searchStatePlaceholder, lang)}
-                  className="ocr-input mb-2 text-sm"
-                />
-                <select
-                  aria-label="Select Indian State or UT"
-                  value={selectedState}
-                  onChange={(e) => setSelectedState(e.target.value)}
-                  className="ocr-input"
-                >
-                  <option value="AUTO">{tText(UI_COPY.autoDetectOption, lang)}</option>
-                  {filteredStates.map((st) => (
-                    <option key={st.code} value={st.code}>
-                      {st.nameEn} ({st.nameHi}) — {st.rorNames}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="pt-1">
-                <p className="text-xs font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
-                  {tText(UI_COPY.applicantDetailsHeader, lang)}
-                </p>
-                <div className="space-y-2.5">
-                  <input
-                    type="text"
-                    value={aadhaarName}
-                    onChange={(e) => setAadhaarName(e.target.value)}
-                    placeholder={tText(UI_COPY.aadhaarNamePlaceholder, lang)}
-                    className="ocr-input"
-                    autoComplete="off"
-                  />
-                  <input
-                    type="text"
-                    value={bankPassbookName}
-                    onChange={(e) => setBankPassbookName(e.target.value)}
-                    placeholder={tText(UI_COPY.bankNamePlaceholder, lang)}
-                    className="ocr-input"
-                    autoComplete="off"
-                  />
-                </div>
-              </div>
-
-              {/* Farmer Category Pills */}
-              <div>
-                <p className="text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  {tText(UI_COPY.farmerTypeLabel, lang)}
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: 'landowner', label: UI_COPY.catLandowner },
-                      { id: 'tenant', label: UI_COPY.catTenant },
-                      { id: 'sharecropper', label: UI_COPY.catSharecropper },
-                    ] as const
-                  ).map((cat) => {
-                    const active = farmerCategory === cat.id;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => setFarmerCategory(cat.id)}
-                        className="min-h-[48px] rounded-xl border px-2 text-xs font-semibold transition-all"
-                        style={{
-                          borderColor: active ? 'var(--mint-primary)' : 'var(--border-input)',
-                          backgroundColor: active ? 'var(--mint-primary)' : 'transparent',
-                          color: active ? '#062e16' : 'var(--text-primary)',
-                        }}
-                      >
-                        {tText(cat.label, lang)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Season + Crop */}
-              <div className="grid grid-cols-3 gap-2">
-                {(['rabi', 'kharif', 'zaid'] as const).map((s) => {
-                  const active = season === s;
-                  return (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => setSeason(s)}
-                      className="min-h-[46px] rounded-xl border text-xs font-semibold uppercase"
-                      style={{
-                        borderColor: active ? 'var(--mint-primary)' : 'var(--border-input)',
-                        backgroundColor: active ? 'var(--bg-subtle)' : 'transparent',
-                      }}
-                    >
-                      {s}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <input
-                type="text"
-                value={cropName}
-                onChange={(e) => setCropName(e.target.value)}
-                placeholder={tText(UI_COPY.cropPlaceholder, lang)}
-                className="ocr-input"
-              />
-
-              {/* Voice + Text Question Input */}
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={initialQuestion}
-                  onChange={(e) => setInitialQuestion(e.target.value)}
-                  placeholder={tText(UI_COPY.questionPlaceholder, lang)}
-                  className="ocr-input flex-1"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleVoiceButton('initial')}
-                  aria-label="Speak question"
-                  className="min-w-[48px] min-h-[48px] rounded-xl border flex items-center justify-center text-lg"
-                  style={{
-                    borderColor: 'var(--mint-primary)',
-                    backgroundColor: 'var(--bg-subtle)',
-                  }}
-                >
-                  🎙
-                </button>
-              </div>
-
-              {/* Glowing Mint Camera Scan Tile (matches bottom of Scan OCR reference screenshot) */}
-              <div className="pt-3 pb-1 flex flex-col items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!postToNativeBridge({ type: 'PICK_IMAGE', source: 'camera' })) {
-                      cameraInputRef.current?.click();
-                    }
-                  }}
-                  aria-label={tText(UI_COPY.cameraTileLabel, lang)}
-                  className="scan-glow-tile"
-                >
-                  <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1">
-                    <path d="M4 8V6a2 2 0 0 1 2-2h2" />
-                    <path d="M16 4h2a2 2 0 0 1 2 2v2" />
-                    <path d="M20 16v2a2 2 0 0 1-2 2h-2" />
-                    <path d="M8 20H6a2 2 0 0 1-2-2v-2" />
-                    <rect x="7" y="7" width="4" height="4" rx="0.5" />
-                    <rect x="13" y="7" width="4" height="4" rx="0.5" />
-                    <rect x="7" y="13" width="4" height="4" rx="0.5" />
-                    <path d="M13 13h4v4h-4z" />
-                  </svg>
-                </button>
-                <span className="text-[11px] font-bold tracking-wider uppercase" style={{ color: 'var(--text-secondary)' }}>
-                  {tText(UI_COPY.cameraTileLabel, lang)}
-                </span>
-              </div>
-
+            </div>
+            {errorCode === 'MODEL_BUSY' && (selectedFile || activeSampleId) && activeTab === 'scan' && (
               <button
                 type="button"
                 disabled={loading}
                 onClick={() => void submitAnalyze()}
-                className="mint-solid-btn w-full text-sm px-4"
+                className="ks-btn-secondary"
+                style={{ minHeight: '40px' }}
               >
-                {loading ? tText(UI_COPY.analyzingBtn, lang) : tText(UI_COPY.runCheckBtn, lang)}
+                <RefreshCw size={15} strokeWidth={2} aria-hidden="true" />
+                <span>{tText(UI_COPY.retryBtn, lang)}</span>
               </button>
-            </section>
-          </>
+            )}
+          </div>
         )}
 
-        {/* ==================== TAB 2: REPORT ==================== */}
-        {activeTab === 'report' && (
-          <>
-            {!result ? (
-              <section className="ocr-card p-6 text-center space-y-4">
-                <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {tText(UI_COPY.emptyReportNotice, lang)}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void runSampleDemo(SAMPLE_PRESETS[0])}
-                  className="mint-solid-btn w-full text-sm px-4"
-                >
-                  ⚡ {tText(UI_COPY.tryDefaultDemoBtn, lang)}
-                </button>
+        {speechStatus && (
+          <div
+            className="ks-no-print rounded-[14px] border px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2"
+            style={{
+              backgroundColor: 'var(--accent-soft)',
+              borderColor: 'var(--ok-border)',
+              color: 'var(--accent)',
+            }}
+          >
+            <Mic size={15} strokeWidth={2} aria-hidden="true" />
+            <span>{speechStatus}</span>
+          </div>
+        )}
+
+        {statusToast && (
+          <div
+            className="ks-no-print rounded-[14px] border px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2"
+            style={{
+              backgroundColor: 'var(--info-bg)',
+              borderColor: 'var(--info-border)',
+              color: 'var(--info-text)',
+            }}
+          >
+            <CheckCircle2 size={15} strokeWidth={2} aria-hidden="true" />
+            <span>{statusToast}</span>
+          </div>
+        )}
+
+        {/* Print-Only Crisp 1-Page Sheet (renders clean black-on-white even in Dark Mode) */}
+        {result && (
+          <section className="ks-print-only" aria-hidden="true">
+            <h1>{tText(UI_COPY.printBannerTitle, lang)}</h1>
+            <div style={{ fontSize: '10px', marginBottom: '8px' }}>
+              {tText(result.extraction.detectedStateName, lang)} ({result.extraction.detectedStateCode}) •{' '}
+              {result.extraction.documentType} • {new Date(result.analyzedAtIso).toLocaleString()}
+            </div>
+
+            <h2>{tText(UI_COPY.extractedRecordTitle, lang)}</h2>
+            <table className="ks-print-table">
+              <tbody>
+                <tr>
+                  <th>{tText(UI_COPY.fieldOwners, lang)}</th>
+                  <td>
+                    {result.extraction.owners.length > 0
+                      ? result.extraction.owners
+                          .map((o) => `${o.nameOriginal}${o.nameLatin && o.nameLatin !== o.nameOriginal ? ` (${o.nameLatin})` : ''}`)
+                          .join(', ')
+                      : result.extraction.ownerName || '—'}
+                  </td>
+                  <th>{tText(UI_COPY.fieldKhata, lang)}</th>
+                  <td>
+                    {[result.extraction.khataNumber, result.extraction.khatauniNumber].filter(Boolean).join(' / ') || '—'}
+                  </td>
+                </tr>
+                <tr>
+                  <th>{tText(UI_COPY.fieldPlotNumbers, lang)}</th>
+                  <td>{result.extraction.plotNumbers.join(', ') || '—'}</td>
+                  <th>{tText(UI_COPY.areaOriginalLabel, lang)}</th>
+                  <td>
+                    {result.extraction.area.rawText || '—'}
+                    {result.extraction.area.acres !== null
+                      ? ` (${result.extraction.area.isApproximate ? '~' : ''}${result.extraction.area.acres} Acre / ${result.extraction.area.hectares} Ha)`
+                      : ''}
+                  </td>
+                </tr>
+                <tr>
+                  <th>{tText(UI_COPY.fieldLocation, lang)}</th>
+                  <td colSpan={3}>{locationSummary || '—'}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <h2>
+              {tText(UI_COPY.nameBreakdownTitle, lang)}: {tText(MATCH_TIER_LABELS[result.nameMatch.overallStatus], lang)}
+            </h2>
+            <table className="ks-print-table">
+              <thead>
+                <tr>
+                  <th>Check</th>
+                  <th>Values</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {result.nameMatch.comparisons.map((comp) => (
+                  <tr key={comp.pairId}>
+                    <td>{tText(comp.label, lang)}</td>
+                    <td>
+                      {comp.leftValue} ↔ {comp.rightValue}
+                    </td>
+                    <td>
+                      <strong>{tText(MATCH_TIER_LABELS[comp.status], lang)}</strong>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <h2>{tText(UI_COPY.schemesSectionTitle, lang)}</h2>
+            {result.schemes.map((scheme) => (
+              <div key={scheme.schemeId} className="ks-print-box">
+                <strong>
+                  {tText(scheme.title, lang)} — {tText(SCHEME_STATUS_LABELS[scheme.status], lang)}
+                </strong>
+                <div>{tText(scheme.summary, lang)}</div>
+                <div style={{ fontSize: '9.5px', marginTop: '3px' }}>
+                  {tText(scheme.portalVerifyNote, lang)}
+                </div>
+              </div>
+            ))}
+
+            <h2>{tText(UI_COPY.fixesTitle, lang)}</h2>
+            <ol style={{ margin: '0 0 8px', paddingLeft: '18px' }}>
+              {result.officeFixes.map((fix) => (
+                <li key={fix.stepNumber} style={{ marginBottom: '4px' }}>
+                  <strong>
+                    {tText(fix.title, lang)} ({tText(fix.office, lang)}):
+                  </strong>{' '}
+                  {tText(fix.instruction, lang)}
+                </li>
+              ))}
+            </ol>
+
+            <div style={{ fontSize: '9px', borderTop: '1px solid #888', paddingTop: '5px' }}>
+              {tText(UI_COPY.disclaimerFooter, lang)}
+            </div>
+          </section>
+        )}
+
+        {/* ==================== SCREEN CONTENT (hidden on @media print) ==================== */}
+        <div className="ks-screen-only flex flex-col gap-4 lg:gap-5">
+          {/* -------------------- TAB 1: SCAN -------------------- */}
+          {activeTab === 'scan' && (
+            <>
+              {/* Compact Hero with Interactive 3D Agriculture Diorama */}
+              <section className="ks-hero">
+                <div className="ks-hero-copy">
+                  <div className="ks-hero-top">
+                    <span className="ks-pill ks-pill-accent">
+                      <ShieldCheck size={14} strokeWidth={2} aria-hidden="true" />
+                      <span>{tText(UI_COPY.privacyPill, lang)}</span>
+                    </span>
+                  </div>
+                  <h1 className="ks-hero-title">{tText(UI_COPY.heroTitle, lang)}</h1>
+                  <p className="ks-hero-subtitle">{tText(UI_COPY.heroSubtitle, lang)}</p>
+                </div>
+                <AgriScene3D />
               </section>
-            ) : (
-              <>
-                {/* 4-Tier Name Match Status Hero Card */}
-                <section className="ocr-card p-5 space-y-3">
-                  <div className="flex items-start justify-between gap-2 flex-wrap">
-                    <span
-                      className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold border ${tierBadgeClasses(
-                        result.nameMatch.overallStatus,
-                      )}`}
-                    >
-                      {tText(MATCH_TIER_LABELS[result.nameMatch.overallStatus], lang)}
-                    </span>
 
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleReadReportAloud}
-                        className="min-h-[42px] px-3 rounded-xl border text-xs font-semibold"
-                        style={{ borderColor: 'var(--mint-primary)' }}
-                      >
-                        🔊 {isSpeaking ? tText(UI_COPY.stopAudioBtn, lang) : tText(UI_COPY.readAloudBtn, lang)}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleClearFarmer}
-                        className="min-h-[42px] px-3 rounded-xl border text-xs font-semibold"
-                        style={{ borderColor: 'var(--border-input)' }}
-                      >
-                        ↺ {tText(UI_COPY.resetFarmerBtn, lang)}
-                      </button>
-                    </div>
-                  </div>
-
-                  <p className="text-base font-bold leading-snug">
-                    {tText(result.nameMatch.headline, lang)}
-                  </p>
-
-                  {/* Pair-by-pair Name Comparisons */}
-                  <div className="space-y-2 pt-1">
-                    {result.nameMatch.comparisons.map((comp) => (
-                      <div
-                        key={comp.pairId}
-                        className="p-3 rounded-xl border space-y-1"
-                        style={{
-                          borderColor: 'var(--border-card)',
-                          backgroundColor: 'var(--bg-subtle)',
-                        }}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold">{tText(comp.label, lang)}</span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${tierBadgeClasses(
-                              comp.status,
-                            )}`}
-                          >
-                            {tText(MATCH_TIER_LABELS[comp.status], lang)}
-                          </span>
-                        </div>
-                        <p className="text-xs font-semibold">
-                          "{comp.leftValue}" <span className="opacity-60">↔</span> "{comp.rightValue}"
-                        </p>
-                        <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                          {tText(comp.detail, lang)}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-
-                {/* Normalized Land Record Details + Area Conversion + Jargon Tooltips */}
-                <section className="ocr-card p-5 space-y-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-sm font-bold uppercase tracking-wide">
-                      {tText(UI_COPY.extractedRecordTitle, lang)}
-                    </h2>
-                    <span className="text-xs px-2.5 py-1 rounded-lg font-semibold bg-emerald-500/15 text-emerald-500">
-                      {tText(result.extraction.detectedStateName, lang)} ({result.extraction.detectedStateCode})
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5 text-xs">
-                    <div className="p-2.5 rounded-xl" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                      <span className="block opacity-70">Record Type</span>
-                      <strong className="text-sm">{result.extraction.documentType}</strong>
-                      <span className="block opacity-75 mt-0.5">{result.extraction.originalScript}</span>
-                    </div>
-                    <div className="p-2.5 rounded-xl" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-                      <span className="block opacity-70">Plot / Khasra / Gat</span>
-                      <strong className="text-sm">
-                        {result.extraction.plotNumbers.join(', ') || '—'}
-                      </strong>
-                      <span className="block opacity-75 mt-0.5">
-                        {[result.extraction.khataNumber, result.extraction.khatauniNumber]
-                          .filter(Boolean)
-                          .join(' • ') || '—'}
+              {/* 3-Step Calm Scanning Progress Card when active */}
+              {loading && (
+                <section className="ks-card space-y-4" aria-live="polite">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2.5">
+                      <Loader2
+                        size={20}
+                        strokeWidth={2.2}
+                        className="animate-spin"
+                        style={{ color: 'var(--accent)' }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-sm font-bold">
+                        {tText(
+                          uploadMode === 'pdf' ? UI_COPY.analyzingPdfBtn : UI_COPY.analyzingBtn,
+                          lang,
+                        )}
                       </span>
                     </div>
+                    <span className="ks-pill ks-pill-neutral">{tText(UI_COPY.scanProgressCaption, lang)}</span>
                   </div>
 
-                  {/* Owners (supports single owner & multi-owner Khatauni/Jamabandi) */}
-                  <div className="p-3 rounded-xl border space-y-1.5" style={{ borderColor: 'var(--border-card)' }}>
-                    <span className="text-xs opacity-70 block">
-                      Recorded Owner(s) {result.extraction.owners.length > 1 ? `(${result.extraction.owners.length} Co-Owners)` : ''}
-                    </span>
-                    {result.extraction.owners.length > 0 ? (
-                      result.extraction.owners.map((o, idx) => (
-                        <div key={idx} className="text-sm font-semibold">
-                          {idx > 0 && <span className="text-xs opacity-65 mr-1">• Co-owner:</span>}
-                          {o.nameOriginal}{' '}
-                          {o.nameLatin && o.nameLatin !== o.nameOriginal ? `(${o.nameLatin})` : ''}
-                          {o.fatherOrHusbandName && (
-                            <span className="block text-xs font-normal opacity-80">
-                              Guardian: {o.fatherOrHusbandName} {o.shareText ? `• ${o.shareText}` : ''}
-                            </span>
+                  <div className="space-y-1.5">
+                    {scanSteps.map((step, idx) => {
+                      const state = idx < loadingStep ? 'done' : idx === loadingStep ? 'active' : 'pending';
+                      return (
+                        <div key={idx} className="ks-progress-step" data-state={state}>
+                          {state === 'done' ? (
+                            <CheckCircle2 size={18} strokeWidth={2.2} aria-hidden="true" />
+                          ) : state === 'active' ? (
+                            <Loader2 size={18} strokeWidth={2.2} className="animate-spin" aria-hidden="true" />
+                          ) : (
+                            <span
+                              className="w-[18px] h-[18px] rounded-full border-2 inline-block shrink-0"
+                              style={{ borderColor: 'var(--border-strong)' }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="text-sm font-semibold">{tText(step, lang)}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-2 pt-1" aria-hidden="true">
+                    <div className="ks-shimmer w-3/4" />
+                    <div className="ks-shimmer w-1/2" />
+                  </div>
+                </section>
+              )}
+
+              {/* Desktop 2-Column Bento Split */}
+              <div className="ks-bento-scan">
+                {/* LEFT COLUMN (~60%): Upload Card + Optional Verification + Primary CTA */}
+                <section className="ks-card space-y-5">
+                  {/* Hidden file inputs */}
+                  <input
+                    ref={galleryInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handlePhotoSelected(f);
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={cameraInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handlePhotoSelected(f);
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={pdfInputRef}
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handlePdfSelected(f);
+                      e.target.value = '';
+                    }}
+                  />
+
+                  {/* Segmented 2-Option Toggle: Upload Photo | Upload PDF */}
+                  <div
+                    role="tablist"
+                    aria-label={tText(UI_COPY.uploadModeAria, lang)}
+                    className="ks-segmented"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={uploadMode === 'image'}
+                      data-active={uploadMode === 'image'}
+                      onClick={() => switchUploadMode('image')}
+                      className="ks-seg-btn"
+                    >
+                      <ImageUp size={17} strokeWidth={1.9} aria-hidden="true" />
+                      <span>{tText(UI_COPY.modePhoto, lang)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={uploadMode === 'pdf'}
+                      data-active={uploadMode === 'pdf'}
+                      onClick={() => switchUploadMode('pdf')}
+                      className="ks-seg-btn"
+                    >
+                      <FileUp size={17} strokeWidth={1.9} aria-hidden="true" />
+                      <span>{tText(UI_COPY.modePdf, lang)}</span>
+                    </button>
+                  </div>
+
+                  {/* Modern Dropzone OR Selected Preview Card */}
+                  {!selectedFile ? (
+                    <div className="space-y-3">
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        data-drag={isDragOver}
+                        onClick={triggerFilePicker}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            triggerFilePicker();
+                          }
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setIsDragOver(true);
+                        }}
+                        onDragLeave={() => setIsDragOver(false)}
+                        onDrop={handleDrop}
+                        className="ks-dropzone"
+                      >
+                        <div className="ks-dropzone-icon" aria-hidden="true">
+                          {uploadMode === 'pdf' ? (
+                            <FileText size={24} strokeWidth={1.85} />
+                          ) : (
+                            <ImageUp size={24} strokeWidth={1.85} />
                           )}
                         </div>
-                      ))
-                    ) : (
-                      <div className="text-sm font-semibold">
-                        {result.extraction.ownerName || '—'}
-                      </div>
-                    )}
-                    {result.extraction.mutationNote && (
-                      <p className="text-xs pt-1 border-t opacity-80" style={{ borderColor: 'var(--border-card)' }}>
-                        {result.extraction.mutationNote}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Area + Deterministic Conversions */}
-                  <div className="p-3 rounded-xl border" style={{ borderColor: 'var(--border-card)' }}>
-                    <div className="flex items-center justify-between flex-wrap gap-2">
-                      <div>
-                        <span className="text-xs opacity-70 block">Recorded Area</span>
-                        <strong className="text-base">{result.extraction.area.rawText || '—'}</strong>
-                      </div>
-                      {result.extraction.area.acres !== null && (
-                        <div className="text-right text-xs font-semibold">
-                          <span className="inline-block px-2.5 py-1 rounded-lg bg-emerald-500/15">
-                            {result.extraction.area.isApproximate ? '≈ ' : ''}
-                            {result.extraction.area.acres} Acre • {result.extraction.area.hectares} Ha
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                    <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
-                      {tText(result.extraction.area.conversionNote, lang)}
-                    </p>
-                  </div>
-
-                  {/* Legibility / Blurred Fields Warnings if any */}
-                  {(result.extraction.legibilityIssues.length > 0 ||
-                    result.extraction.missingFields.length > 0) && (
-                    <div className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-xs space-y-1">
-                      {result.extraction.missingFields.length > 0 && (
-                        <p className="font-semibold">
-                          ⚠ Blurred / unreadable fields: {result.extraction.missingFields.join(', ')}
+                        <p className="text-sm font-bold m-0" style={{ color: 'var(--text-primary)' }}>
+                          {isDragOver
+                            ? tText(UI_COPY.dropActiveTitle, lang)
+                            : uploadMode === 'pdf'
+                              ? tText(UI_COPY.dropPdfTitle, lang)
+                              : tText(UI_COPY.dropPhotoTitle, lang)}
                         </p>
-                      )}
-                      {result.extraction.legibilityIssues.map((issue, idx) => (
-                        <p key={idx}>• {tText(issue, lang)}</p>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Tap-to-Explain Jargon Glossary Chips */}
-                  {result.extraction.jargonGlossary.length > 0 && (
-                    <div className="pt-1">
-                      <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-muted)' }}>
-                        💡 {tText(UI_COPY.tapJargonHint, lang)}
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {result.extraction.jargonGlossary.map((j, idx) => {
-                          const active = openJargonIndex === idx;
-                          return (
-                            <button
-                              key={j.term}
-                              type="button"
-                              onClick={() => setOpenJargonIndex(active ? null : idx)}
-                              className="min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all"
-                              style={{
-                                borderColor: active ? 'var(--mint-primary)' : 'var(--border-input)',
-                                backgroundColor: active ? 'var(--mint-primary)' : 'var(--bg-subtle)',
-                                color: active ? '#062e16' : 'var(--text-primary)',
-                              }}
-                            >
-                              {j.term}
-                            </button>
-                          );
-                        })}
+                        <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>
+                          {uploadMode === 'pdf'
+                            ? tText(UI_COPY.pdfHelperHint, lang)
+                            : tText(UI_COPY.photoHelperHint, lang)}
+                        </p>
                       </div>
-                      {openJargonIndex !== null &&
-                        result.extraction.jargonGlossary[openJargonIndex] && (
-                          <div
-                            className="mt-2 p-3 rounded-xl text-xs border"
-                            style={{
-                              borderColor: 'var(--mint-primary)',
-                              backgroundColor: 'var(--bg-subtle)',
-                            }}
-                          >
-                            <strong>{result.extraction.jargonGlossary[openJargonIndex].term}:</strong>{' '}
-                            {tText(result.extraction.jargonGlossary[openJargonIndex].meaning, lang)}
+
+                      {uploadMode === 'image' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!pickFileViaNativeBridge('image', 'camera')) {
+                              cameraInputRef.current?.click();
+                            }
+                          }}
+                          className="ks-btn-secondary w-full"
+                        >
+                          <Camera size={17} strokeWidth={1.9} aria-hidden="true" />
+                          <span>{tText(UI_COPY.captureCameraBtn, lang)}</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="ks-file-preview">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {isPdfFile(selectedFile) ? (
+                          <div className="ks-pdf-tile" aria-hidden="true">
+                            <FileText size={20} strokeWidth={1.9} />
+                            <span>PDF</span>
+                          </div>
+                        ) : previewUrl ? (
+                          <img
+                            src={previewUrl}
+                            alt={tText(UI_COPY.photoReadyStatus, lang)}
+                            className="ks-file-thumb"
+                          />
+                        ) : (
+                          <div className="ks-pdf-tile" aria-hidden="true">
+                            <ImageUp size={20} strokeWidth={1.9} />
                           </div>
                         )}
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-sm font-semibold truncate m-0" title={selectedFile.name}>
+                            {selectedFile.name || tText(UI_COPY.pdfDocLabel, lang)}
+                          </p>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="ks-pill ks-pill-neutral tabular-nums">
+                              {formatFileSize(selectedFile.size)}
+                            </span>
+                            <span className="ks-pill ks-pill-ok">
+                              <CheckCircle2 size={12} strokeWidth={2.2} aria-hidden="true" />
+                              <span>
+                                {isPdfFile(selectedFile)
+                                  ? tText(UI_COPY.pdfReadyStatus, lang)
+                                  : tText(UI_COPY.photoReadyStatus, lang)}
+                              </span>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={triggerFilePicker}
+                          className="ks-btn-ghost"
+                          aria-label={tText(UI_COPY.replaceFileBtn, lang)}
+                          title={tText(UI_COPY.replaceFileBtn, lang)}
+                        >
+                          <RefreshCw size={15} strokeWidth={2} aria-hidden="true" />
+                          <span className="hidden sm:inline">{tText(UI_COPY.replaceFileBtn, lang)}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (previewUrl) URL.revokeObjectURL(previewUrl);
+                            setSelectedFile(null);
+                            setPreviewUrl(null);
+                          }}
+                          className="ks-icon-btn"
+                          style={{ width: '38px', height: '38px', minWidth: '38px', minHeight: '38px' }}
+                          aria-label={tText(UI_COPY.removeFileBtn, lang)}
+                          title={tText(UI_COPY.removeFileBtn, lang)}
+                        >
+                          <Trash2 size={15} strokeWidth={2} aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                   )}
-                </section>
 
-                {/* Strictly the 2 Sprint Deck Schemes: Crop Insurance (PMFBY) & Input Support */}
-                <section className="space-y-3">
-                  <h2 className="text-sm font-bold uppercase tracking-wide px-1">
-                    {tText(UI_COPY.schemesSectionTitle, lang)}
-                  </h2>
-
-                  {result.schemes.map((scheme) => (
-                    <div key={scheme.schemeId} className="ocr-card p-5 space-y-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <h3 className="text-base font-bold">{tText(scheme.title, lang)}</h3>
-                          {scheme.badgeNote && (
-                            <span className="inline-block mt-1 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-sky-500/15 text-sky-600 dark:text-sky-300">
-                              ℹ {tText(scheme.badgeNote, lang)}
-                            </span>
-                          )}
-                        </div>
-                        <span
-                          className={`px-2.5 py-1 rounded-full text-xs font-bold shrink-0 ${
-                            scheme.status === 'ready'
-                              ? 'bg-emerald-100 text-emerald-900'
-                              : scheme.status === 'check_tenant_rules'
-                                ? 'bg-amber-100 text-amber-900'
-                                : 'bg-rose-100 text-rose-900'
-                          }`}
+                  {/* Optional Verification Inputs (Aadhaar & Bank Passbook Names Only) */}
+                  <div className="space-y-3 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="flex items-start justify-between gap-2 pt-2">
+                      <div>
+                        <p className="text-sm font-bold m-0" style={{ color: 'var(--text-primary)' }}>
+                          {tText(UI_COPY.optionalVerifyTitle, lang)}
+                        </p>
+                        <p
+                          className="text-xs m-0 mt-0.5 flex items-start gap-1.5"
+                          style={{ color: 'var(--text-muted)' }}
                         >
-                          {tText(SCHEME_STATUS_LABELS[scheme.status], lang)}
-                        </span>
-                      </div>
-
-                      <p className="text-sm font-medium">{tText(scheme.summary, lang)}</p>
-
-                      <ul className="space-y-1.5 text-xs">
-                        {scheme.checks.map((chk, idx) => (
-                          <li key={idx} className="flex items-start gap-2">
-                            <span className="font-bold mt-0.5">
-                              {chk.passed ? '✅' : '⚠️'}
-                            </span>
-                            <span>{tText(chk.text, lang)}</span>
-                          </li>
-                        ))}
-                      </ul>
-
-                      <p
-                        className="text-xs pt-2 border-t"
-                        style={{
-                          borderColor: 'var(--border-card)',
-                          color: 'var(--text-muted)',
-                        }}
-                      >
-                        {tText(scheme.portalVerifyNote, lang)}
-                      </p>
-                    </div>
-                  ))}
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('fixes')}
-                    className="mint-solid-btn w-full text-sm px-4"
-                  >
-                    → {tText(UI_COPY.navFixes, lang)}
-                  </button>
-                </section>
-              </>
-            )}
-          </>
-        )}
-
-        {/* ==================== TAB 3: FIXES, Q&A & SHARE ==================== */}
-        {activeTab === 'fixes' && (
-          <>
-            {!result ? (
-              <section className="ocr-card p-6 text-center space-y-4">
-                <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {tText(UI_COPY.emptyReportNotice, lang)}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void runSampleDemo(SAMPLE_PRESETS[0])}
-                  className="mint-solid-btn w-full text-sm px-4"
-                >
-                  ⚡ {tText(UI_COPY.tryDefaultDemoBtn, lang)}
-                </button>
-              </section>
-            ) : (
-              <>
-                {/* Revenue Office / CSC Fix Steps */}
-                <section className="ocr-card p-5 space-y-3.5">
-                  <h2 className="text-sm font-bold uppercase tracking-wide">
-                    {tText(UI_COPY.fixesTitle, lang)}
-                  </h2>
-                  <div className="space-y-3">
-                    {result.officeFixes.map((fix) => (
-                      <div
-                        key={fix.stepNumber}
-                        className="p-3.5 rounded-xl border space-y-1.5"
-                        style={{
-                          borderColor: 'var(--border-card)',
-                          backgroundColor: 'var(--bg-subtle)',
-                        }}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold px-2 py-0.5 rounded bg-emerald-500/20">
-                            #{fix.stepNumber} • {tText(fix.office, lang)}
-                          </span>
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                            {tText(fix.typicalTimeline, lang)}
-                          </span>
-                        </div>
-                        <p className="text-sm font-bold">{tText(fix.title, lang)}</p>
-                        <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                          {tText(fix.instruction, lang)}
+                          <Info size={13} strokeWidth={2} className="shrink-0 mt-0.5" aria-hidden="true" />
+                          <span>{tText(UI_COPY.optionalVerifyHint, lang)}</span>
                         </p>
                       </div>
-                    ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="ks-aadhaar-name" className="ks-field-label">
+                          {tText(UI_COPY.aadhaarFieldLabel, lang)}
+                        </label>
+                        <input
+                          id="ks-aadhaar-name"
+                          type="text"
+                          value={aadhaarName}
+                          onChange={(e) => setAadhaarName(e.target.value)}
+                          placeholder={tText(UI_COPY.aadhaarNamePlaceholder, lang)}
+                          className="ks-input"
+                          autoComplete="off"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="ks-bank-name" className="ks-field-label">
+                          {tText(UI_COPY.bankFieldLabel, lang)}
+                        </label>
+                        <input
+                          id="ks-bank-name"
+                          type="text"
+                          value={bankPassbookName}
+                          onChange={(e) => setBankPassbookName(e.target.value)}
+                          placeholder={tText(UI_COPY.bankNamePlaceholder, lang)}
+                          className="ks-input"
+                          autoComplete="off"
+                        />
+                      </div>
+                    </div>
                   </div>
+
+                  {/* Collapsible Secondary Form Options (State, Category, Season, Crop, Question) */}
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      className="ks-disclosure-btn"
+                      aria-expanded={showMoreOptions}
+                      onClick={() => setShowMoreOptions((prev) => !prev)}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Layers size={15} strokeWidth={1.9} aria-hidden="true" />
+                        <span>{tText(UI_COPY.moreOptionsLabel, lang)}</span>
+                      </span>
+                      {showMoreOptions ? (
+                        <ChevronUp size={16} strokeWidth={2} aria-hidden="true" />
+                      ) : (
+                        <ChevronDown size={16} strokeWidth={2} aria-hidden="true" />
+                      )}
+                    </button>
+
+                    {showMoreOptions && (
+                      <div className="ks-card-subtle space-y-3.5">
+                        <div>
+                          <label htmlFor="ks-state-search" className="ks-field-label">
+                            {tText(UI_COPY.stateSelectorLabel, lang)}
+                          </label>
+                          <input
+                            id="ks-state-search"
+                            type="search"
+                            value={stateQuery}
+                            onChange={(e) => setStateQuery(e.target.value)}
+                            placeholder={tText(UI_COPY.searchStatePlaceholder, lang)}
+                            className="ks-input mb-2"
+                          />
+                          <select
+                            aria-label={tText(UI_COPY.stateSelectorLabel, lang)}
+                            value={selectedState}
+                            onChange={(e) => setSelectedState(e.target.value)}
+                            className="ks-input"
+                          >
+                            <option value="AUTO">{tText(UI_COPY.autoDetectOption, lang)}</option>
+                            {filteredStates.map((st) => (
+                              <option key={st.code} value={st.code}>
+                                {st.nameEn} ({st.nameHi}) — {st.rorNames}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <p className="ks-field-label m-0 mb-1.5">
+                            {tText(UI_COPY.farmerTypeLabel, lang)}
+                          </p>
+                          <div className="grid grid-cols-3 gap-2">
+                            {(
+                              [
+                                { id: 'landowner', label: UI_COPY.catLandowner },
+                                { id: 'tenant', label: UI_COPY.catTenant },
+                                { id: 'sharecropper', label: UI_COPY.catSharecropper },
+                              ] as const
+                            ).map((cat) => (
+                              <button
+                                key={cat.id}
+                                type="button"
+                                data-active={farmerCategory === cat.id}
+                                onClick={() => setFarmerCategory(cat.id)}
+                                className="ks-option-pill"
+                              >
+                                {tText(cat.label, lang)}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <p className="ks-field-label m-0 mb-1.5">
+                              {tText(UI_COPY.seasonLabel, lang)}
+                            </p>
+                            <div className="grid grid-cols-3 gap-1.5">
+                              {(
+                                [
+                                  { id: 'rabi', label: UI_COPY.seasonRabi },
+                                  { id: 'kharif', label: UI_COPY.seasonKharif },
+                                  { id: 'zaid', label: UI_COPY.seasonZaid },
+                                ] as const
+                              ).map((s) => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  data-active={season === s.id}
+                                  onClick={() => setSeason(s.id)}
+                                  className="ks-option-pill"
+                                >
+                                  {tText(s.label, lang)}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div>
+                            <label htmlFor="ks-crop-name" className="ks-field-label">
+                              {tText(UI_COPY.cropFieldLabel, lang)}
+                            </label>
+                            <input
+                              id="ks-crop-name"
+                              type="text"
+                              value={cropName}
+                              onChange={(e) => setCropName(e.target.value)}
+                              placeholder={tText(UI_COPY.cropPlaceholder, lang)}
+                              className="ks-input"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label htmlFor="ks-initial-question" className="ks-field-label">
+                            {tText(UI_COPY.questionFieldLabel, lang)}
+                          </label>
+                          <div className="ks-composer">
+                            <input
+                              id="ks-initial-question"
+                              type="text"
+                              value={initialQuestion}
+                              onChange={(e) => setInitialQuestion(e.target.value)}
+                              placeholder={tText(UI_COPY.questionPlaceholder, lang)}
+                              className="ks-composer-input"
+                            />
+                            <button
+                              type="button"
+                              data-listening={listeningTarget === 'initial'}
+                              onClick={() => handleVoiceButton('initial')}
+                              aria-label={tText(UI_COPY.micAria, lang)}
+                              className="ks-mic-btn"
+                            >
+                              <Mic size={17} strokeWidth={2} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Primary Deep Forest Green CTA (52px height) */}
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void submitAnalyze()}
+                    className="ks-btn-primary"
+                  >
+                    {loading ? (
+                      <>
+                        <Loader2 size={18} strokeWidth={2.2} className="animate-spin" aria-hidden="true" />
+                        <span>
+                          {tText(
+                            uploadMode === 'pdf' ? UI_COPY.analyzingPdfBtn : UI_COPY.analyzingBtn,
+                            lang,
+                          )}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <ScanLine size={18} strokeWidth={2.1} aria-hidden="true" />
+                        <span>{tText(UI_COPY.runCheckBtn, lang)}</span>
+                      </>
+                    )}
+                  </button>
                 </section>
 
-                {/* Document Checklist */}
-                <section className="ocr-card p-5 space-y-3">
-                  <h2 className="text-sm font-bold uppercase tracking-wide">
-                    {tText(UI_COPY.checklistTitle, lang)}
-                  </h2>
-                  <div className="space-y-2.5">
-                    {result.checklist.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-start gap-3 p-3 rounded-xl border"
-                        style={{ borderColor: 'var(--border-card)' }}
-                      >
-                        <span className="text-base mt-0.5">
-                          {item.status === 'ready'
-                            ? '✅'
-                            : item.status === 'fix_required'
-                              ? '🛠️'
-                              : '📄'}
+                {/* RIGHT COLUMN (~40%): Instant Demo Presets + Trust Highlights (sticky on desktop) */}
+                <div className="ks-sticky-aside">
+                  {/* Synthetic Demo Presets Band */}
+                  <section className="ks-card space-y-3.5">
+                    <div>
+                      <p className="ks-eyebrow">{tText(UI_COPY.demoEyebrow, lang)}</p>
+                      <p className="text-xs m-0 mt-1" style={{ color: 'var(--text-muted)' }}>
+                        {tText(UI_COPY.demoSubnote, lang)}
+                      </p>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {SAMPLE_PRESETS.map((preset) => {
+                        const isSelected = activeSampleId === preset.id && !selectedFile;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            disabled={loading}
+                            data-selected={isSelected}
+                            onClick={() => void runSampleDemo(preset)}
+                            className="ks-demo-card"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <span className="ks-state-chip">
+                                {preset.extraction.detectedStateCode}
+                              </span>
+                              <div className="min-w-0">
+                                <p className="text-sm font-bold truncate m-0">
+                                  {tText(preset.label, lang)}
+                                </p>
+                                <p
+                                  className="text-xs truncate m-0 mt-0.5"
+                                  style={{ color: 'var(--text-muted)' }}
+                                >
+                                  {tText(preset.subtitle, lang)}
+                                </p>
+                              </div>
+                            </div>
+                            <ArrowRight
+                              size={16}
+                              strokeWidth={2}
+                              className="shrink-0"
+                              style={{ color: 'var(--accent)' }}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* Quick Trust Highlights */}
+                  <section className="ks-card space-y-4">
+                    <h2 className="ks-section-title">
+                      <Sparkles size={16} strokeWidth={2} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                      <span>{tText(UI_COPY.trustTitle, lang)}</span>
+                    </h2>
+
+                    <div className="space-y-3.5">
+                      <div className="ks-trust-row">
+                        <span className="ks-trust-icon" aria-hidden="true">
+                          <Layers size={16} strokeWidth={2} />
                         </span>
-                        <div>
-                          <p className="text-sm font-semibold">{tText(item.title, lang)}</p>
-                          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                            {tText(item.note, lang)}
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold m-0">{tText(UI_COPY.trustItem1Title, lang)}</p>
+                          <p className="text-xs m-0 mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {tText(UI_COPY.trustItem1Desc, lang)}
                           </p>
                         </div>
                       </div>
-                    ))}
+
+                      <div className="ks-trust-row">
+                        <span className="ks-trust-icon" aria-hidden="true">
+                          <ShieldCheck size={16} strokeWidth={2} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold m-0">{tText(UI_COPY.trustItem2Title, lang)}</p>
+                          <p className="text-xs m-0 mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {tText(UI_COPY.trustItem2Desc, lang)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="ks-trust-row">
+                        <span className="ks-trust-icon" aria-hidden="true">
+                          <CheckCircle2 size={16} strokeWidth={2} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold m-0">{tText(UI_COPY.trustItem3Title, lang)}</p>
+                          <p className="text-xs m-0 mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {tText(UI_COPY.trustItem3Desc, lang)}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* -------------------- TAB 2: REPORT -------------------- */}
+          {activeTab === 'report' && (
+            <>
+              {!result ? (
+                <section className="ks-card text-center py-10 px-6 space-y-4 max-w-lg mx-auto w-full">
+                  <AgriScene3D compact />
+                  <div className="space-y-1.5">
+                    <h2 className="text-lg font-bold m-0">{tText(UI_COPY.emptyReportTitle, lang)}</h2>
+                    <p className="text-sm m-0" style={{ color: 'var(--text-secondary)' }}>
+                      {tText(UI_COPY.emptyReportNotice, lang)}
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void runSampleDemo(SAMPLE_PRESETS[0])}
+                      className="ks-btn-primary sm:w-auto"
+                    >
+                      <Sparkles size={16} strokeWidth={2} aria-hidden="true" />
+                      <span>{tText(UI_COPY.tryDefaultDemoBtn, lang)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('scan')}
+                      className="ks-btn-secondary"
+                    >
+                      <ScanLine size={16} strokeWidth={2} aria-hidden="true" />
+                      <span>{tText(UI_COPY.backToScanBtn, lang)}</span>
+                    </button>
                   </div>
                 </section>
+              ) : (
+                <>
+                  {/* Top Summary Hero Card */}
+                  <section className="ks-card space-y-5">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="space-y-2.5 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={tierPillClass(result.nameMatch.overallStatus)}>
+                            <TierIcon tier={result.nameMatch.overallStatus} size={13} />
+                            <span>{tText(MATCH_TIER_LABELS[result.nameMatch.overallStatus], lang)}</span>
+                          </span>
 
-                {/* Grounded Voice & Text Q&A */}
-                <section className="ocr-card p-5 space-y-3">
-                  <h2 className="text-sm font-bold uppercase tracking-wide">
-                    {tText(UI_COPY.qaTitle, lang)}
-                  </h2>
-                  <form onSubmit={(e) => void handleAskQuestion(e)} className="space-y-2.5">
-                    <div className="flex gap-2">
+                          <span className="ks-pill ks-pill-neutral">
+                            {result.source === 'sample' ? (
+                              <>
+                                <Sparkles size={12} strokeWidth={2} aria-hidden="true" />
+                                <span>{tText(UI_COPY.sampleBadge, lang)}</span>
+                              </>
+                            ) : result.inputType === 'pdf' ? (
+                              <>
+                                <FileText size={12} strokeWidth={2} aria-hidden="true" />
+                                <span>{tText(UI_COPY.inputBadgePdf, lang)}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Camera size={12} strokeWidth={2} aria-hidden="true" />
+                                <span>{tText(UI_COPY.inputBadgePhoto, lang)}</span>
+                              </>
+                            )}
+                          </span>
+
+                          {confidenceLabel && (
+                            <span className={confidenceClass}>
+                              <span>
+                                {tText(UI_COPY.confidenceLabel, lang)}: {tText(confidenceLabel, lang)}
+                              </span>
+                            </span>
+                          )}
+                        </div>
+
+                        <h1
+                          className="m-0 text-2xl sm:text-[1.75rem] font-bold tracking-tight leading-tight"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {result.extraction.ownerName || result.extraction.ownerNameLatin || '—'}
+                          {result.extraction.ownerNameLatin &&
+                            result.extraction.ownerNameLatin !== result.extraction.ownerName && (
+                              <span
+                                className="block sm:inline sm:ml-2 text-base font-medium"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                {result.extraction.ownerNameLatin}
+                              </span>
+                            )}
+                        </h1>
+
+                        <p className="text-sm font-medium m-0" style={{ color: 'var(--text-secondary)' }}>
+                          {tText(result.extraction.detectedStateName, lang)} ({result.extraction.detectedStateCode}) •{' '}
+                          {result.extraction.documentType}
+                          {result.extraction.recordYear ? ` • ${result.extraction.recordYear}` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={handleReadReportAloud}
+                          className="ks-btn-ghost"
+                        >
+                          {speakingKey === 'report' ? (
+                            <Square size={14} strokeWidth={2.2} aria-hidden="true" />
+                          ) : (
+                            <Volume2 size={15} strokeWidth={2} aria-hidden="true" />
+                          )}
+                          <span>
+                            {speakingKey === 'report'
+                              ? tText(UI_COPY.stopAudioBtn, lang)
+                              : tText(UI_COPY.readAloudBtn, lang)}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClearFarmer}
+                          className="ks-btn-ghost"
+                        >
+                          <RotateCcw size={14} strokeWidth={2} aria-hidden="true" />
+                          <span>{tText(UI_COPY.resetFarmerBtn, lang)}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Prominent Area Conversion Stat Strip */}
+                    <div className="ks-area-strip">
+                      <div className="ks-area-tile ks-area-tile-primary">
+                        <p className="ks-eyebrow">{tText(UI_COPY.areaOriginalLabel, lang)}</p>
+                        <p className="ks-area-value m-0">{result.extraction.area.rawText || '—'}</p>
+                      </div>
+                      <div className="ks-area-tile">
+                        <p className="ks-eyebrow">{tText(UI_COPY.areaAcresLabel, lang)}</p>
+                        <p className="ks-area-value m-0">
+                          {result.extraction.area.acres !== null
+                            ? `${result.extraction.area.isApproximate ? '≈ ' : ''}${result.extraction.area.acres}`
+                            : '—'}
+                        </p>
+                      </div>
+                      <div className="ks-area-tile">
+                        <p className="ks-eyebrow">{tText(UI_COPY.areaHectaresLabel, lang)}</p>
+                        <p className="ks-area-value m-0">
+                          {result.extraction.area.hectares !== null
+                            ? `${result.extraction.area.isApproximate ? '≈ ' : ''}${result.extraction.area.hectares}`
+                            : '—'}
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Conditional Missing / Blurred Fields Callout */}
+                  {(result.extraction.legibilityIssues.length > 0 ||
+                    result.extraction.missingFields.length > 0) && (
+                    <section
+                      className="rounded-[18px] border px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      style={{
+                        backgroundColor: 'var(--warn-bg)',
+                        borderColor: 'var(--warn-border)',
+                        color: 'var(--warn-text)',
+                      }}
+                    >
+                      <div className="space-y-1 text-xs min-w-0">
+                        <p className="font-bold m-0 flex items-center gap-1.5 text-sm">
+                          <AlertTriangle size={16} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+                          <span>{tText(UI_COPY.unclearFieldsTitle, lang)}</span>
+                        </p>
+                        {result.extraction.missingFields.length > 0 && (
+                          <p className="m-0 font-semibold">
+                            {result.extraction.missingFields.join(', ')}
+                          </p>
+                        )}
+                        {result.extraction.legibilityIssues.map((issue, idx) => (
+                          <p key={idx} className="m-0">
+                            {tText(issue, lang)}
+                          </p>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('scan')}
+                        className="ks-btn-secondary shrink-0"
+                        style={{ minHeight: '40px' }}
+                      >
+                        <Camera size={15} strokeWidth={2} aria-hidden="true" />
+                        <span>{tText(UI_COPY.reuploadClearerBtn, lang)}</span>
+                      </button>
+                    </section>
+                  )}
+
+                  {/* Desktop 2-Column Bento: Name Match Breakdown + Land Record Details */}
+                  <div className="ks-bento-2col">
+                    {/* Name Match Breakdown */}
+                    <section className="ks-card space-y-3">
+                      <h2 className="ks-section-title">
+                        <Users size={16} strokeWidth={2} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                        <span>{tText(UI_COPY.nameBreakdownTitle, lang)}</span>
+                      </h2>
+                      <p className="text-sm font-medium m-0" style={{ color: 'var(--text-secondary)' }}>
+                        {tText(result.nameMatch.headline, lang)}
+                      </p>
+
+                      {result.nameMatch.comparisons.length === 0 ? (
+                        <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>
+                          {tText(UI_COPY.noNameComparisons, lang)}
+                        </p>
+                      ) : (
+                        <div>
+                          {result.nameMatch.comparisons.map((comp) => (
+                            <div key={comp.pairId} className="ks-compare-row">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+                                  {tText(comp.label, lang)}
+                                </span>
+                                <span className={tierPillClass(comp.status)}>
+                                  <TierIcon tier={comp.status} size={12} />
+                                  <span>{tText(MATCH_TIER_LABELS[comp.status], lang)}</span>
+                                </span>
+                              </div>
+                              <p className="text-sm font-semibold m-0">
+                                {comp.leftValue}{' '}
+                                <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
+                                  ↔
+                                </span>{' '}
+                                {comp.rightValue}
+                              </p>
+                              <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>
+                                {tText(comp.detail, lang)}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Normalized Land Record Details + Jargon Chips */}
+                    <section className="ks-card space-y-4">
+                      <h2 className="ks-section-title">
+                        <FileText size={16} strokeWidth={2} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                        <span>{tText(UI_COPY.extractedRecordTitle, lang)}</span>
+                      </h2>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="ks-card-subtle">
+                          <span className="ks-eyebrow block">{tText(UI_COPY.fieldRecordType, lang)}</span>
+                          <p className="text-sm font-bold m-0 mt-1">{result.extraction.documentType}</p>
+                          <p className="text-xs m-0 mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {result.extraction.originalScript}
+                          </p>
+                        </div>
+
+                        <div className="ks-card-subtle">
+                          <span className="ks-eyebrow block">{tText(UI_COPY.fieldPlotNumbers, lang)}</span>
+                          <p className="text-sm font-bold m-0 mt-1 tabular-nums break-words">
+                            {result.extraction.plotNumbers.join(', ') || '—'}
+                          </p>
+                          <p className="text-xs m-0 mt-0.5 tabular-nums break-words" style={{ color: 'var(--text-muted)' }}>
+                            {[result.extraction.khataNumber, result.extraction.khatauniNumber]
+                              .filter(Boolean)
+                              .join(' • ') || '—'}
+                          </p>
+                        </div>
+
+                        <div className="ks-card-subtle col-span-2">
+                          <span className="ks-eyebrow block">{tText(UI_COPY.fieldLocation, lang)}</span>
+                          <p className="text-sm font-semibold m-0 mt-1">{locationSummary || '—'}</p>
+                          {result.extraction.cropsRecorded.length > 0 && (
+                            <p className="text-xs m-0 mt-1" style={{ color: 'var(--text-muted)' }}>
+                              {tText(UI_COPY.fieldCrops, lang)}: {result.extraction.cropsRecorded.join(', ')}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Co-owners list */}
+                      {result.extraction.owners.length > 1 && (
+                        <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                          <span className="ks-eyebrow block">
+                            {tText(UI_COPY.fieldOwners, lang)} ({result.extraction.owners.length})
+                          </span>
+                          <div className="space-y-1.5">
+                            {result.extraction.owners.map((o, idx) => (
+                              <div key={idx} className="text-xs leading-relaxed">
+                                <span className="font-semibold">
+                                  {idx > 0 ? `${tText(UI_COPY.coOwnerBadge, lang)}: ` : ''}
+                                  {o.nameOriginal}
+                                  {o.nameLatin && o.nameLatin !== o.nameOriginal ? ` (${o.nameLatin})` : ''}
+                                </span>
+                                {(o.fatherOrHusbandName || o.shareText) && (
+                                  <span className="block" style={{ color: 'var(--text-muted)' }}>
+                                    {o.fatherOrHusbandName ? `${tText(UI_COPY.guardianLabel, lang)}: ${o.fatherOrHusbandName}` : ''}
+                                    {o.fatherOrHusbandName && o.shareText ? ' • ' : ''}
+                                    {o.shareText || ''}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {result.extraction.mutationNote && (
+                        <p
+                          className="text-xs m-0 pt-2 border-t"
+                          style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                        >
+                          {result.extraction.mutationNote}
+                        </p>
+                      )}
+
+                      <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>
+                        {tText(result.extraction.area.conversionNote, lang)}
+                      </p>
+                    </section>
+                  </div>
+
+                  {/* Strictly the 2 Scoped Scheme Readiness Cards */}
+                  <section className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 px-1">
+                      <h2 className="ks-section-title">{tText(UI_COPY.schemesSectionTitle, lang)}</h2>
+                      <span className="ks-pill ks-pill-neutral">{tText(UI_COPY.schemesCountChip, lang)}</span>
+                    </div>
+
+                    <div className="ks-bento-2col">
+                      {result.schemes.map((scheme) => {
+                        const isIllustrative = scheme.schemeId === 'input_support';
+                        return (
+                          <article key={scheme.schemeId} className="ks-card flex flex-col gap-3.5">
+                            <div className="flex items-start justify-between gap-2 flex-wrap">
+                              <div className="space-y-1.5 min-w-0">
+                                <h3 className="text-base font-bold m-0">{tText(scheme.title, lang)}</h3>
+                                {(scheme.badgeNote || isIllustrative) && (
+                                  <span className="ks-pill ks-pill-warn ks-pill-wrap">
+                                    <Info size={12} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+                                    <span>
+                                      {scheme.badgeNote
+                                        ? tText(scheme.badgeNote, lang)
+                                        : tText(UI_COPY.illustrativeBadge, lang)}
+                                    </span>
+                                  </span>
+                                )}
+                              </div>
+                              <span className={schemePillClass(scheme.status)}>
+                                <SchemeStatusIcon status={scheme.status} size={13} />
+                                <span>{tText(SCHEME_STATUS_LABELS[scheme.status], lang)}</span>
+                              </span>
+                            </div>
+
+                            <p className="text-sm font-medium m-0" style={{ color: 'var(--text-secondary)' }}>
+                              {tText(scheme.summary, lang)}
+                            </p>
+
+                            <ul className="list-none p-0 m-0 space-y-2 text-xs flex-1">
+                              {scheme.checks.map((chk, idx) => (
+                                <li key={idx} className="flex items-start gap-2">
+                                  {chk.passed ? (
+                                    <CheckCircle2
+                                      size={15}
+                                      strokeWidth={2}
+                                      className="shrink-0 mt-0.5"
+                                      style={{ color: 'var(--ok-text)' }}
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <AlertTriangle
+                                      size={15}
+                                      strokeWidth={2}
+                                      className="shrink-0 mt-0.5"
+                                      style={{ color: 'var(--warn-text)' }}
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  <span>{tText(chk.text, lang)}</span>
+                                </li>
+                              ))}
+                            </ul>
+
+                            <div
+                              className="pt-3 border-t flex items-center justify-between gap-2 flex-wrap"
+                              style={{ borderColor: 'var(--border-subtle)' }}
+                            >
+                              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                {tText(scheme.portalVerifyNote, lang)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab('fixes')}
+                                className="ks-btn-link shrink-0"
+                              >
+                                <span>{tText(UI_COPY.viewFixesLink, lang)}</span>
+                                <ArrowRight size={14} strokeWidth={2.2} aria-hidden="true" />
+                              </button>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* Jargon Explainer Chips (opens bottom sheet on mobile, modal on desktop) */}
+                  {result.extraction.jargonGlossary.length > 0 && (
+                    <section className="ks-card space-y-3">
+                      <div className="space-y-0.5">
+                        <h2 className="ks-section-title">
+                          <BookOpen size={16} strokeWidth={2} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                          <span>{tText(UI_COPY.tapJargonHint, lang)}</span>
+                        </h2>
+                        <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>
+                          {tText(UI_COPY.jargonSubhint, lang)}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {result.extraction.jargonGlossary.map((j, idx) => (
+                          <button
+                            key={j.term}
+                            type="button"
+                            onClick={() => setOpenJargonIndex(idx)}
+                            className="ks-chip"
+                          >
+                            <span>{j.term}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Bottom action strip */}
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('fixes')}
+                      className="ks-btn-primary sm:flex-1"
+                    >
+                      <span>{tText(UI_COPY.goToFixesBtn, lang)}</span>
+                      <ArrowRight size={17} strokeWidth={2.1} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('scan')}
+                      className="ks-btn-secondary"
+                    >
+                      <ScanLine size={16} strokeWidth={2} aria-hidden="true" />
+                      <span>{tText(UI_COPY.rescanBtn, lang)}</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+
+          {/* -------------------- TAB 3: FIXES & SHARE -------------------- */}
+          {activeTab === 'fixes' && (
+            <>
+              {!result ? (
+                <section className="ks-card text-center py-12 px-6 space-y-4 max-w-lg mx-auto w-full">
+                  <div
+                    className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center"
+                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    aria-hidden="true"
+                  >
+                    <Wrench size={24} strokeWidth={1.8} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h2 className="text-lg font-bold m-0">{tText(UI_COPY.emptyReportTitle, lang)}</h2>
+                    <p className="text-sm m-0" style={{ color: 'var(--text-secondary)' }}>
+                      {tText(UI_COPY.emptyReportNotice, lang)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void runSampleDemo(SAMPLE_PRESETS[0])}
+                    className="ks-btn-primary sm:w-auto sm:mx-auto"
+                  >
+                    <Sparkles size={16} strokeWidth={2} aria-hidden="true" />
+                    <span>{tText(UI_COPY.tryDefaultDemoBtn, lang)}</span>
+                  </button>
+                </section>
+              ) : (
+                <>
+                  {/* Desktop 2-Column Bento: Action Timeline + Documents / Export */}
+                  <div className="ks-bento-2col">
+                    {/* Vertical Numbered Fix Timeline with React-memory-only checkboxes */}
+                    <section className="ks-card space-y-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h2 className="ks-section-title">
+                            <Wrench size={16} strokeWidth={2} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                            <span>{tText(UI_COPY.fixesTitle, lang)}</span>
+                          </h2>
+                          <p className="text-xs m-0 mt-1" style={{ color: 'var(--text-muted)' }}>
+                            {tText(UI_COPY.fixesSubtitle, lang)}
+                          </p>
+                        </div>
+                        <span className="ks-pill ks-pill-accent tabular-nums shrink-0">
+                          {completedFixesCount}/{result.officeFixes.length} {tText(UI_COPY.stepsDoneSuffix, lang)}
+                        </span>
+                      </div>
+
+                      <div>
+                        {result.officeFixes.map((fix) => {
+                          const checked = Boolean(checkedFixSteps[fix.stepNumber]);
+                          return (
+                            <div key={fix.stepNumber} className="ks-timeline-item">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={checked}
+                                aria-label={tText(fix.title, lang)}
+                                data-checked={checked}
+                                onClick={() => toggleFixStep(fix.stepNumber)}
+                                className="ks-check-circle"
+                              >
+                                {checked ? (
+                                  <Check size={16} strokeWidth={2.6} aria-hidden="true" />
+                                ) : (
+                                  <span>{fix.stepNumber}</span>
+                                )}
+                              </button>
+
+                              <div
+                                className="flex-1 min-w-0 space-y-1 transition-opacity"
+                                style={{ opacity: checked ? 0.6 : 1 }}
+                              >
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="ks-pill ks-pill-neutral">
+                                    {tText(fix.office, lang)}
+                                  </span>
+                                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                    {tText(fix.typicalTimeline, lang)}
+                                  </span>
+                                </div>
+                                <p
+                                  className="text-sm font-bold m-0"
+                                  style={{ textDecoration: checked ? 'line-through' : 'none' }}
+                                >
+                                  {tText(fix.title, lang)}
+                                </p>
+                                <p
+                                  className="text-xs m-0 leading-relaxed"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  {tText(fix.instruction, lang)}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+
+                    <div className="flex flex-col gap-4 lg:gap-5">
+                      {/* Documents to Carry Checklist */}
+                      <section className="ks-card space-y-3">
+                        <h2 className="ks-section-title">
+                          <FileText size={16} strokeWidth={2} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                          <span>{tText(UI_COPY.checklistTitle, lang)}</span>
+                        </h2>
+                        <div className="space-y-2">
+                          {result.checklist.map((item) => (
+                            <div
+                              key={item.id}
+                              className="flex items-start gap-3 p-3 rounded-[14px] border"
+                              style={{
+                                borderColor: 'var(--border-subtle)',
+                                backgroundColor: 'var(--bg-surface-subtle)',
+                              }}
+                            >
+                              {item.status === 'ready' ? (
+                                <CheckCircle2
+                                  size={17}
+                                  strokeWidth={2}
+                                  className="shrink-0 mt-0.5"
+                                  style={{ color: 'var(--ok-text)' }}
+                                  aria-hidden="true"
+                                />
+                              ) : item.status === 'fix_required' ? (
+                                <Wrench
+                                  size={17}
+                                  strokeWidth={2}
+                                  className="shrink-0 mt-0.5"
+                                  style={{ color: 'var(--warn-text)' }}
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <FileText
+                                  size={17}
+                                  strokeWidth={2}
+                                  className="shrink-0 mt-0.5"
+                                  style={{ color: 'var(--text-muted)' }}
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold m-0">{tText(item.title, lang)}</p>
+                                <p className="text-xs m-0 mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                  {tText(item.note, lang)}
+                                </p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+
+                      {/* 1-Page Summary Export Card */}
+                      <section className="ks-card space-y-3">
+                        <div className="space-y-0.5">
+                          <h2 className="ks-section-title">
+                            <Download size={16} strokeWidth={2} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                            <span>{tText(UI_COPY.exportCardTitle, lang)}</span>
+                          </h2>
+                          <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>
+                            {tText(UI_COPY.exportCardDesc, lang)}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleExport('download_or_share')}
+                            className="ks-btn-primary sm:flex-1"
+                          >
+                            <Download size={16} strokeWidth={2.1} aria-hidden="true" />
+                            <span>{tText(UI_COPY.exportSummaryBtn, lang)}</span>
+                          </button>
+                          {!isReactNativeWebView() && (
+                            <button
+                              type="button"
+                              onClick={() => void handleExport('print')}
+                              className="ks-btn-secondary"
+                            >
+                              <Printer size={16} strokeWidth={2} aria-hidden="true" />
+                              <span>{tText(UI_COPY.printSummaryBtn, lang)}</span>
+                            </button>
+                          )}
+                        </div>
+                      </section>
+                    </div>
+                  </div>
+
+                  {/* Modern Conversational Chat-Bubble Grounded Q&A Card */}
+                  <section className="ks-card space-y-4">
+                    <div className="space-y-0.5">
+                      <h2 className="ks-section-title">
+                        <Sparkles size={16} strokeWidth={2} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                        <span>{tText(UI_COPY.qaTitle, lang)}</span>
+                      </h2>
+                      <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>
+                        {tText(UI_COPY.qaSubtitle, lang)}
+                      </p>
+                    </div>
+
+                    {/* Chat transcript */}
+                    <div className="flex flex-col gap-3">
+                      {qaHistory.length === 0 ? (
+                        <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>
+                          {tText(UI_COPY.qaEmptyHint, lang)}
+                        </p>
+                      ) : (
+                        qaHistory.map((turn, idx) => {
+                          const key = `qa-${idx}`;
+                          const activeSpeech = speakingKey === key;
+                          return (
+                            <div key={idx} className="flex flex-col gap-2">
+                              <div className="ks-bubble-user">{turn.q}</div>
+                              <div className="ks-bubble-ai space-y-2">
+                                <p className="m-0">{tText(turn.a, lang)}</p>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleSpeak(key, tText(turn.a, lang))}
+                                  className="ks-btn-ghost"
+                                  style={{ minHeight: '34px', padding: '0 10px' }}
+                                >
+                                  {activeSpeech ? (
+                                    <Square size={12} strokeWidth={2.2} aria-hidden="true" />
+                                  ) : (
+                                    <Volume2 size={14} strokeWidth={2} aria-hidden="true" />
+                                  )}
+                                  <span>
+                                    {activeSpeech
+                                      ? tText(UI_COPY.stopAudioBtn, lang)
+                                      : tText(UI_COPY.readAloudBtn, lang)}
+                                  </span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+
+                      {qaLoading && (
+                        <div className="ks-bubble-ai flex items-center gap-2">
+                          <Loader2
+                            size={15}
+                            strokeWidth={2.2}
+                            className="animate-spin"
+                            style={{ color: 'var(--accent)' }}
+                            aria-hidden="true"
+                          />
+                          <div className="ks-shimmer w-36" />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Horizontal Scrollable Quick-Question Chips */}
+                    <div className="ks-chip-scroll" role="group" aria-label={tText(UI_COPY.qaTitle, lang)}>
+                      {quickQuestions.map((qq, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          disabled={qaLoading}
+                          onClick={() => void askQuestionText(tText(qq, lang))}
+                          className="ks-chip"
+                        >
+                          <span>{tText(qq, lang)}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Pill Composer with Pulsing Mic Button */}
+                    <form onSubmit={handleAskSubmit} className="ks-composer">
+                      <button
+                        type="button"
+                        data-listening={listeningTarget === 'qa'}
+                        onClick={() => handleVoiceButton('qa')}
+                        aria-label={tText(UI_COPY.micAria, lang)}
+                        className="ks-mic-btn"
+                      >
+                        <Mic size={17} strokeWidth={2} aria-hidden="true" />
+                      </button>
                       <input
                         type="text"
                         value={qaInput}
                         onChange={(e) => setQaInput(e.target.value)}
                         placeholder={tText(UI_COPY.questionPlaceholder, lang)}
-                        className="ocr-input flex-1"
+                        className="ks-composer-input"
                       />
                       <button
-                        type="button"
-                        onClick={() => handleVoiceButton('qa')}
-                        aria-label="Speak follow-up question"
-                        className="min-w-[48px] min-h-[48px] rounded-xl border flex items-center justify-center text-lg"
-                        style={{ borderColor: 'var(--mint-primary)' }}
+                        type="submit"
+                        disabled={qaLoading || !qaInput.trim()}
+                        aria-label={tText(UI_COPY.askBtn, lang)}
+                        className="ks-send-btn"
                       >
-                        🎙
+                        <Send size={16} strokeWidth={2.1} aria-hidden="true" />
                       </button>
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={qaLoading || !qaInput.trim()}
-                      className="mint-outline-btn w-full text-xs sm:text-sm px-4"
-                    >
-                      {qaLoading ? '...' : tText(UI_COPY.askBtn, lang)}
-                    </button>
-                  </form>
+                    </form>
+                  </section>
+                </>
+              )}
+            </>
+          )}
+        </div>
 
-                  {qaHistory.length > 0 && (
-                    <div className="space-y-2.5 pt-2">
-                      {qaHistory.map((turn, idx) => (
-                        <div
-                          key={idx}
-                          className="p-3.5 rounded-xl border space-y-2"
-                          style={{
-                            borderColor: 'var(--border-card)',
-                            backgroundColor: 'var(--bg-subtle)',
-                          }}
-                        >
-                          <p className="text-xs font-semibold opacity-80">Q: {turn.q}</p>
-                          <p className="text-sm leading-relaxed">{tText(turn.a, lang)}</p>
-                          <button
-                            type="button"
-                            onClick={() => speakAloud(tText(turn.a, lang), lang)}
-                            className="min-h-[38px] px-3 rounded-lg border text-xs font-semibold"
-                            style={{ borderColor: 'var(--border-input)' }}
-                          >
-                            🔊 {tText(UI_COPY.readAloudBtn, lang)}
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {/* 1-Page Export / Share Actions (Web + React Native WebView APK ready) */}
-                <section className="ocr-card p-5 space-y-2.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleExport('download_or_share')}
-                    className="mint-solid-btn w-full text-xs sm:text-sm px-4"
-                  >
-                    ⬇ {tText(UI_COPY.exportSummaryBtn, lang)}
-                  </button>
-                  {!isReactNativeWebView() && (
-                    <button
-                      type="button"
-                      onClick={() => void handleExport('print')}
-                      className="mint-outline-btn w-full text-xs sm:text-sm px-4"
-                    >
-                      🖨 {tText(UI_COPY.printSummaryBtn, lang)}
-                    </button>
-                  )}
-                </section>
-              </>
-            )}
-          </>
-        )}
-
-        <footer className="px-2 pt-1 pb-4 text-center text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+        <footer
+          className="ks-footer px-2 pt-2 text-center text-[11px] leading-relaxed"
+          style={{ color: 'var(--text-muted)' }}
+        >
           {tText(UI_COPY.disclaimerFooter, lang)}
         </footer>
       </main>
 
-      {/* Bottom Navigation Bar (>=56px targets + safe-area inset) */}
-      <nav className="bottom-nav" aria-label="Primary Navigation">
-        <div className="grid grid-cols-3 px-2 py-1.5 gap-1">
-          {(
-            [
-              { id: 'scan', icon: '📷', label: UI_COPY.navScan },
-              { id: 'report', icon: '📋', label: UI_COPY.navReport },
-              { id: 'fixes', icon: '🛠️', label: UI_COPY.navFixes },
-            ] as const
-          ).map((tab) => {
-            const active = activeTab === tab.id;
+      {/* Mobile Floating Bottom Pill Nav (< 960px) */}
+      <div className="ks-mobile-nav-wrap">
+        <nav className="ks-mobile-nav" aria-label="Primary navigation">
+          {navItems.map(({ id, label, Icon }) => {
+            const active = activeTab === id;
             return (
               <button
-                key={tab.id}
+                key={id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className="min-h-[52px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-xs font-semibold relative transition-all"
-                style={{
-                  backgroundColor: active ? 'var(--bg-subtle)' : 'transparent',
-                  color: active ? 'var(--mint-strong)' : 'var(--text-muted)',
-                }}
+                data-active={active}
+                onClick={() => setActiveTab(id)}
+                className="ks-mobile-tab"
               >
-                <span className="text-base leading-none">{tab.icon}</span>
-                <span>{tText(tab.label, lang)}</span>
-                {tab.id === 'report' && result && !active && (
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 absolute top-2 right-6" />
+                <Icon size={19} strokeWidth={active ? 2.2 : 1.85} aria-hidden="true" />
+                <span>{tText(label, lang)}</span>
+                {id === 'report' && result && !active && (
+                  <span className="ks-tab-dot" aria-hidden="true" />
                 )}
               </button>
             );
           })}
+        </nav>
+      </div>
+
+      {/* Jargon Explainer: Slide-Up Bottom Sheet on Mobile / Centered Modal on Desktop */}
+      {activeJargon && (
+        <div
+          className="ks-sheet-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ks-jargon-title"
+          onClick={() => setOpenJargonIndex(null)}
+        >
+          <div className="ks-sheet-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="ks-sheet-handle" aria-hidden="true" />
+            <div className="flex items-start justify-between gap-3 mb-3">
+              <div>
+                <p className="ks-eyebrow m-0 mb-1">{tText(UI_COPY.tapJargonHint, lang)}</p>
+                <h3 id="ks-jargon-title" className="text-lg font-bold m-0">
+                  {activeJargon.term}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpenJargonIndex(null)}
+                aria-label={tText(UI_COPY.closeLabel, lang)}
+                className="ks-icon-btn"
+                style={{ width: '38px', height: '38px', minWidth: '38px', minHeight: '38px' }}
+              >
+                <X size={17} strokeWidth={2.2} aria-hidden="true" />
+              </button>
+            </div>
+            <p className="text-sm leading-relaxed m-0" style={{ color: 'var(--text-secondary)' }}>
+              {tText(activeJargon.meaning, lang)}
+            </p>
+          </div>
         </div>
-      </nav>
+      )}
     </div>
   );
 }
