@@ -189,7 +189,7 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', theme === 'dark' ? '#0B1210' : '#F6F7F4');
+      meta.setAttribute('content', theme === 'dark' ? '#0C1712' : '#FFFFFF');
     }
   }, [theme]);
 
@@ -935,7 +935,7 @@ export default function App() {
         )}
 
         {/* ==================== SCREEN CONTENT (hidden on @media print) ==================== */}
-        <div className="ks-screen-only flex flex-col gap-4 lg:gap-5">
+        <div className="ks-screen-only">
           {/* -------------------- TAB 1: SCAN -------------------- */}
           {activeTab === 'scan' && (
             <>
@@ -1423,8 +1423,11 @@ export default function App() {
                   {/* Synthetic Demo Presets Band */}
                   <section className="ks-card space-y-3.5">
                     <div>
-                      <p className="ks-eyebrow">{tText(UI_COPY.demoEyebrow, lang)}</p>
-                      <p className="text-xs m-0 mt-1" style={{ color: 'var(--text-muted)' }}>
+                      <span className="ks-pill ks-pill-gold">
+                        <Sparkles size={12} strokeWidth={2.2} aria-hidden="true" />
+                        <span>{tText(UI_COPY.demoEyebrow, lang)}</span>
+                      </span>
+                      <p className="text-xs m-0 mt-1.5" style={{ color: 'var(--text-muted)' }}>
                         {tText(UI_COPY.demoSubnote, lang)}
                       </p>
                     </div>
@@ -1524,33 +1527,35 @@ export default function App() {
           {activeTab === 'report' && (
             <>
               {!result ? (
-                <section className="ks-card text-center py-10 px-6 space-y-4 max-w-lg mx-auto w-full">
-                  <AgriScene3D compact />
-                  <div className="space-y-1.5">
-                    <h2 className="text-lg font-bold m-0">{tText(UI_COPY.emptyReportTitle, lang)}</h2>
-                    <p className="text-sm m-0" style={{ color: 'var(--text-secondary)' }}>
-                      {tText(UI_COPY.emptyReportNotice, lang)}
-                    </p>
-                  </div>
-                  <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-1">
-                    <button
-                      type="button"
-                      onClick={() => void runSampleDemo(SAMPLE_PRESETS[0])}
-                      className="ks-btn-primary sm:w-auto"
-                    >
-                      <Sparkles size={16} strokeWidth={2} aria-hidden="true" />
-                      <span>{tText(UI_COPY.tryDefaultDemoBtn, lang)}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('scan')}
-                      className="ks-btn-secondary"
-                    >
-                      <ScanLine size={16} strokeWidth={2} aria-hidden="true" />
-                      <span>{tText(UI_COPY.backToScanBtn, lang)}</span>
-                    </button>
-                  </div>
-                </section>
+                <div className="ks-empty-wrap">
+                  <section className="ks-card text-center py-8 px-6 space-y-4 max-w-lg mx-auto w-full">
+                    <AgriScene3D compact />
+                    <div className="space-y-1.5">
+                      <h2 className="text-lg font-bold m-0">{tText(UI_COPY.emptyReportTitle, lang)}</h2>
+                      <p className="text-sm m-0" style={{ color: 'var(--text-secondary)' }}>
+                        {tText(UI_COPY.emptyReportNotice, lang)}
+                      </p>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void runSampleDemo(SAMPLE_PRESETS[0])}
+                        className="ks-btn-primary sm:w-auto"
+                      >
+                        <Sparkles size={16} strokeWidth={2} aria-hidden="true" />
+                        <span>{tText(UI_COPY.tryDefaultDemoBtn, lang)}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('scan')}
+                        className="ks-btn-secondary"
+                      >
+                        <ScanLine size={16} strokeWidth={2} aria-hidden="true" />
+                        <span>{tText(UI_COPY.backToScanBtn, lang)}</span>
+                      </button>
+                    </div>
+                  </section>
+                </div>
               ) : (
                 <>
                   {/* Top Summary Hero Card */}
@@ -1970,29 +1975,25 @@ export default function App() {
           {activeTab === 'fixes' && (
             <>
               {!result ? (
-                <section className="ks-card text-center py-12 px-6 space-y-4 max-w-lg mx-auto w-full">
-                  <div
-                    className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center"
-                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                    aria-hidden="true"
-                  >
-                    <Wrench size={24} strokeWidth={1.8} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h2 className="text-lg font-bold m-0">{tText(UI_COPY.emptyReportTitle, lang)}</h2>
-                    <p className="text-sm m-0" style={{ color: 'var(--text-secondary)' }}>
-                      {tText(UI_COPY.emptyReportNotice, lang)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void runSampleDemo(SAMPLE_PRESETS[0])}
-                    className="ks-btn-primary sm:w-auto sm:mx-auto"
-                  >
-                    <Sparkles size={16} strokeWidth={2} aria-hidden="true" />
-                    <span>{tText(UI_COPY.tryDefaultDemoBtn, lang)}</span>
-                  </button>
-                </section>
+                <div className="ks-empty-wrap">
+                  <section className="ks-card text-center py-8 px-6 space-y-4 max-w-lg mx-auto w-full">
+                    <AgriScene3D compact />
+                    <div className="space-y-1.5">
+                      <h2 className="text-lg font-bold m-0">{tText(UI_COPY.emptyReportTitle, lang)}</h2>
+                      <p className="text-sm m-0" style={{ color: 'var(--text-secondary)' }}>
+                        {tText(UI_COPY.emptyReportNotice, lang)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void runSampleDemo(SAMPLE_PRESETS[0])}
+                      className="ks-btn-primary sm:w-auto sm:mx-auto"
+                    >
+                      <Sparkles size={16} strokeWidth={2} aria-hidden="true" />
+                      <span>{tText(UI_COPY.tryDefaultDemoBtn, lang)}</span>
+                    </button>
+                  </section>
+                </div>
               ) : (
                 <>
                   {/* Desktop 2-Column Bento: Action Timeline + Documents / Export */}

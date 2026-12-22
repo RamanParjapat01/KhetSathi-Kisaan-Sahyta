@@ -9,54 +9,61 @@
 :root {
   color-scheme: light;
 
-  /* Core surfaces & borders */
-  --bg-canvas: #F6F7F4;
+  /* Core surfaces & borders — Harvest Emerald + Warm Sunlit Cream */
+  --bg-canvas: #F3F6F0;
+  --bg-canvas-glow:
+    radial-gradient(900px 420px at 12% -8%, rgba(11, 110, 79, 0.10), transparent 62%),
+    radial-gradient(760px 380px at 94% 4%, rgba(217, 119, 6, 0.10), transparent 60%);
   --bg-surface: #FFFFFF;
-  --bg-surface-subtle: #EEF1EC;
-  --bg-header: rgba(246, 247, 244, 0.82);
-  --border-subtle: #E3E7DF;
-  --border-strong: #CBD2C6;
+  --bg-surface-subtle: #EDF2EB;
+  --bg-header: rgba(255, 255, 255, 0.9);
+  --hero-bg: linear-gradient(135deg, #FFFFFF 0%, #EAF6EF 56%, #FFF6E0 100%);
+  --border-subtle: #DAE3D6;
+  --border-strong: #B8C7B2;
 
-  /* Typography colors */
-  --text-primary: #0F172A;
-  --text-secondary: #475569;
-  --text-muted: #64748B;
+  /* Typography colors — rich organic pine-charcoal */
+  --text-primary: #102119;
+  --text-secondary: #3A5246;
+  --text-muted: #5B7366;
 
-  /* Primary brand accent */
-  --accent: #115E3F;
-  --accent-hover: #0D4A31;
-  --accent-soft: #E6F2EC;
+  /* Primary emerald + secondary warm harvest gold */
+  --accent: #0B6E4F;
+  --accent-hover: #08583F;
+  --accent-soft: #E1F3EA;
   --accent-contrast: #FFFFFF;
+  --accent-gold: #C27106;
+  --accent-gold-soft: #FEF3D6;
+  --accent-gold-border: #F5CE75;
 
   /* Semantic soft-tinted status pills (WCAG AA >= 4.5:1) */
-  --ok-bg: #E7F6EE;
-  --ok-text: #0E5A36;
-  --ok-border: #B7E4CA;
+  --ok-bg: #E2F6EB;
+  --ok-text: #0A5A3A;
+  --ok-border: #A8DFC1;
 
-  --warn-bg: #FEF3C7;
-  --warn-text: #854D0E;
-  --warn-border: #F4C95D;
+  --warn-bg: #FEF3D6;
+  --warn-text: #854906;
+  --warn-border: #F3C760;
 
-  --danger-bg: #FEE2E2;
-  --danger-text: #991B1B;
-  --danger-border: #F5B4B4;
+  --danger-bg: #FDE8E8;
+  --danger-text: #9B1C1C;
+  --danger-border: #F4B3B3;
 
-  --neutral-bg: #EEF1EC;
-  --neutral-text: #475569;
-  --neutral-border: #D4DAD0;
+  --neutral-bg: #EDF2EB;
+  --neutral-text: #3A5246;
+  --neutral-border: #D1DCCD;
 
-  --info-bg: #E8F1FA;
-  --info-text: #1E4E79;
-  --info-border: #BED6EE;
+  --info-bg: #E5F0FA;
+  --info-text: #1B4E80;
+  --info-border: #B6D3EE;
 
   /* Radii & elevation */
-  --radius-card: 22px;
+  --radius-card: 20px;
   --radius-inner: 14px;
   --radius-pill: 9999px;
 
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 26px -14px rgba(15, 23, 42, 0.1);
-  --shadow-float: 0 8px 28px -8px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.06);
-  --shadow-cta: 0 6px 18px -6px rgba(17, 94, 63, 0.45);
+  --shadow-card: 0 1px 2px rgba(16, 33, 25, 0.05), 0 12px 28px -16px rgba(16, 33, 25, 0.14);
+  --shadow-float: 0 10px 30px -8px rgba(16, 33, 25, 0.20), 0 1px 3px rgba(16, 33, 25, 0.08);
+  --shadow-cta: 0 8px 20px -8px rgba(11, 110, 79, 0.55);
 
   /* Motion */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -90,25 +97,32 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-canvas: #0B1210;
-  --bg-surface: #121C18;
-  --bg-surface-subtle: #182520;
-  --bg-header: rgba(11, 18, 16, 0.84);
-  --border-subtle: #22332C;
-  --border-strong: #31473E;
+  --bg-canvas: #08110D;
+  --bg-canvas-glow:
+    radial-gradient(900px 420px at 14% -10%, rgba(46, 229, 157, 0.10), transparent 62%),
+    radial-gradient(760px 380px at 92% 4%, rgba(251, 191, 36, 0.08), transparent 60%);
+  --bg-surface: #101D17;
+  --bg-surface-subtle: #172820;
+  --bg-header: rgba(12, 23, 18, 0.9);
+  --hero-bg: linear-gradient(135deg, #102019 0%, #12291F 58%, #1F2212 100%);
+  --border-subtle: #21372D;
+  --border-strong: #325143;
 
-  --text-primary: #F1F5F3;
-  --text-secondary: #B2C2BA;
-  --text-muted: #7F948A;
+  --text-primary: #F1F8F4;
+  --text-secondary: #B4CBBE;
+  --text-muted: #7E9B8C;
 
-  --accent: #34D399;
-  --accent-hover: #22B882;
-  --accent-soft: rgba(52, 211, 153, 0.14);
-  --accent-contrast: #06281C;
+  --accent: #2EE59D;
+  --accent-hover: #1DD18B;
+  --accent-soft: rgba(46, 229, 157, 0.14);
+  --accent-contrast: #042418;
+  --accent-gold: #FBBF24;
+  --accent-gold-soft: rgba(251, 191, 36, 0.14);
+  --accent-gold-border: rgba(251, 191, 36, 0.34);
 
-  --ok-bg: rgba(52, 211, 153, 0.14);
+  --ok-bg: rgba(46, 229, 157, 0.14);
   --ok-text: #6EE7B7;
-  --ok-border: rgba(52, 211, 153, 0.32);
+  --ok-border: rgba(46, 229, 157, 0.32);
 
   --warn-bg: rgba(251, 191, 36, 0.14);
   --warn-text: #FCD34D;
@@ -128,7 +142,7 @@
 
   /* Dark mode uses flat crisp borders rather than heavy shadows */
   --shadow-card: none;
-  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-float: 0 12px 34px rgba(0, 0, 0, 0.52);
   --shadow-cta: none;
 
   /* 3D Agriculture Diorama Tokens (Dark: moonlit emerald farm) */
@@ -156,62 +170,70 @@
 }
 
 /* ============================================================================
- * Base & Typography
+ * Base & Typography (wrapped in @layer base so Tailwind v4 utilities always win)
  * ============================================================================ */
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-  -webkit-tap-highlight-color: transparent;
-}
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
 
-html,
-body {
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  min-height: 100dvh;
-  overflow-x: clip;
-  background-color: var(--bg-canvas);
-  color: var(--text-primary);
-  font-family: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
-}
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    min-height: 100dvh;
+    overflow-x: clip;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
 
-/* Extra breathing room for Devanagari matras so glyphs never clip */
-html[data-lang="hi"] body,
-html[lang="hi"] body {
-  line-height: 1.62;
-}
+  #root {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
 
-html[data-lang="hi"] button,
-html[data-lang="hi"] .ks-pill,
-html[data-lang="hi"] h1,
-html[data-lang="hi"] h2,
-html[data-lang="hi"] h3 {
-  line-height: 1.55;
+  /* Extra breathing room for Devanagari matras so glyphs never clip */
+  html[data-lang="hi"] body,
+  html[lang="hi"] body {
+    line-height: 1.62;
+  }
+
+  html[data-lang="hi"] button,
+  html[data-lang="hi"] .ks-pill,
+  html[data-lang="hi"] h1,
+  html[data-lang="hi"] h2,
+  html[data-lang="hi"] h3 {
+    line-height: 1.55;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
-}
-
-button,
-input,
-select,
-textarea {
-  font-family: inherit;
-}
-
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-a:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 /* ============================================================================
@@ -221,10 +243,14 @@ a:focus-visible {
 .ks-shell {
   min-height: 100dvh;
   width: 100%;
+  flex: 1;
   overflow-x: clip;
   display: flex;
   flex-direction: column;
   background-color: var(--bg-canvas);
+  background-image: var(--bg-canvas-glow);
+  background-repeat: no-repeat;
+  background-attachment: fixed;
   padding-top: env(safe-area-inset-top, 0px);
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
@@ -246,9 +272,9 @@ a:focus-visible {
 
 .ks-header-inner {
   width: 100%;
-  max-width: 1180px;
+  max-width: 1240px;
   margin: 0 auto;
-  padding: 0 12px;
+  padding: 0 clamp(12px, 3vw, 28px);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -432,16 +458,37 @@ a:focus-visible {
   display: inline-block;
 }
 
-/* Main workspace container */
+/* Main workspace container — fills full viewport cleanly on mobile & wide desktops */
 .ks-main {
   flex: 1;
   width: 100%;
-  max-width: 680px;
+  max-width: 1240px;
   margin: 0 auto;
-  padding: 16px 14px calc(104px + env(safe-area-inset-bottom, 0px));
+  padding: 14px 12px calc(104px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.ks-screen-only {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ks-empty-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 0;
+  min-height: clamp(320px, 56dvh, 520px);
+}
+
+.ks-footer {
+  margin-top: auto;
 }
 
 /* Mobile floating bottom pill nav (< 960px) */
@@ -454,17 +501,18 @@ a:focus-visible {
   display: flex;
   justify-content: center;
   padding:
-    8px
-    calc(14px + env(safe-area-inset-right, 0px))
+    16px
+    calc(12px + env(safe-area-inset-right, 0px))
     calc(10px + env(safe-area-inset-bottom, 0px))
-    calc(14px + env(safe-area-inset-left, 0px));
+    calc(12px + env(safe-area-inset-left, 0px));
+  background: linear-gradient(to top, var(--bg-canvas) 62%, transparent);
   pointer-events: none;
 }
 
 .ks-mobile-nav {
   pointer-events: auto;
   width: 100%;
-  max-width: 440px;
+  max-width: 480px;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
@@ -505,30 +553,28 @@ a:focus-visible {
 }
 
 @media (min-width: 640px) {
-  .ks-header-inner {
-    padding: 0 20px;
+  .ks-main {
+    padding: 18px 20px calc(108px + env(safe-area-inset-bottom, 0px));
+    gap: 16px;
   }
 
-  .ks-main {
-    max-width: 720px;
-    padding: 20px 20px calc(108px + env(safe-area-inset-bottom, 0px));
+  .ks-screen-only {
     gap: 16px;
   }
 }
 
 @media (min-width: 768px) {
   .ks-main {
-    max-width: 840px;
-    padding: 22px 24px calc(108px + env(safe-area-inset-bottom, 0px));
+    padding: 20px 24px calc(108px + env(safe-area-inset-bottom, 0px));
+    gap: 18px;
+  }
+
+  .ks-screen-only {
     gap: 18px;
   }
 }
 
 @media (min-width: 960px) {
-  .ks-header-inner {
-    padding: 0 24px;
-  }
-
   .ks-desktop-nav {
     display: inline-flex;
   }
@@ -538,17 +584,19 @@ a:focus-visible {
   }
 
   .ks-main {
-    max-width: 1080px;
-    padding: 26px 24px 48px;
-    gap: 20px;
+    padding: 18px 28px 32px;
+    gap: 16px;
+  }
+
+  .ks-screen-only {
+    gap: 16px;
   }
 }
 
 @media (min-width: 1280px) {
   .ks-main {
-    max-width: 1180px;
-    padding: 32px 28px 56px;
-    gap: 22px;
+    padding: 22px 32px 40px;
+    gap: 18px;
   }
 }
 
@@ -579,8 +627,12 @@ a:focus-visible {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: center;
-  gap: 14px;
-  padding: 2px 2px 4px;
+  gap: 10px;
+  padding: 16px 16px 12px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-subtle);
+  background: var(--hero-bg);
+  box-shadow: var(--shadow-card);
 }
 
 .ks-hero-copy {
@@ -592,9 +644,24 @@ a:focus-visible {
 
 @media (min-width: 768px) {
   .ks-hero {
-    grid-template-columns: minmax(0, 1.2fr) minmax(240px, 340px);
-    gap: 24px;
+    grid-template-columns: minmax(0, 1.35fr) minmax(240px, 310px);
+    gap: 20px;
+    padding: 14px 24px;
   }
+
+  .ks-hero .ks-agri3d-wrap {
+    height: 168px;
+  }
+
+  .ks-hero .ks-agri3d-stage {
+    scale: 0.84;
+  }
+}
+
+.ks-pill-gold {
+  background-color: var(--accent-gold-soft);
+  color: var(--accent-gold);
+  border-color: var(--accent-gold-border);
 }
 
 /* ============================================================================
@@ -729,7 +796,7 @@ a:focus-visible {
 .ks-agri3d-wrap {
   width: 100%;
   max-width: 340px;
-  height: 205px;
+  height: 185px;
   margin: 0 auto;
   perspective: 1100px;
   display: flex;
@@ -1041,19 +1108,19 @@ a:focus-visible {
 
 .ks-hero-title {
   margin: 0;
-  font-size: clamp(1.32rem, 3.8vw, 1.95rem);
+  font-size: clamp(1.24rem, 3.2vw, 1.72rem);
   font-weight: 700;
   letter-spacing: -0.03em;
-  line-height: 1.24;
+  line-height: 1.22;
   color: var(--text-primary);
-  max-width: 26ch;
+  max-width: 28ch;
 }
 
 .ks-hero-subtitle {
   margin: 0;
-  font-size: clamp(0.86rem, 2.2vw, 0.95rem);
+  font-size: clamp(0.84rem, 2vw, 0.92rem);
   color: var(--text-secondary);
-  line-height: 1.52;
+  line-height: 1.48;
   max-width: 64ch;
 }
 
