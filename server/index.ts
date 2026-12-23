@@ -670,8 +670,9 @@ app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
 });
 
 // Serve compiled Vite SPA in production (single-container Cloud Run deployment)
+// On Vercel, static assets in dist/public are served directly by Vercel's CDN.
 const clientDistPath = path.resolve(__dirname, '../public');
-if (fs.existsSync(clientDistPath)) {
+if (!process.env.VERCEL && fs.existsSync(clientDistPath)) {
   app.use(express.static(clientDistPath));
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (req.method !== 'GET' || req.path.startsWith('/api/')) {
@@ -682,8 +683,9 @@ if (fs.existsSync(clientDistPath)) {
   });
 }
 
-// Start HTTP listener unless imported by automated test runner
+// Start HTTP listener unless imported by automated test runner or Vercel serverless runtime
 if (
+  !process.env.VERCEL &&
   process.env.NODE_ENV !== 'test' &&
   !process.env.NODE_TEST_CONTEXT &&
   !process.execArgv.includes('--test')
